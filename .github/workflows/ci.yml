@@ -20,3 +20,29 @@ jobs:
       - run: cargo test --all-features
       # Without the standard library, for a microcontroller.
       - run: cargo build --no-default-features --target thumbv7em-none-eabihf
+
+  # A push to main whose version (in Cargo.toml) has no tag yet is tagged v<version> on
+  # the commit that was tested, with a release of that name. To cut a release, raise the
+  # version.
+  tag:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag the version if it is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n1)
+          tag="v$version"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag is there already: nothing to tag."
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Tusche $version" --generate-notes
+            echo "Tagged $tag at $GITHUB_SHA."
+          fi

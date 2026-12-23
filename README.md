@@ -92,4 +92,8 @@ Features: `std` (on unless turned off; without it the crate needs only `alloc` a
 for microcontrollers, less outline fonts, packed fonts and the making of blue noise),
 `truetype`, `gzip` (PSF fonts packed with gzip), `embedded-graphics`.
 
+Every push to `main` is checked (format, lints, tests with and without features, a build
+without the standard library). A push that raises the version in `Cargo.toml` is tagged
+`v<version>` with a release of that name.
+
 Licence: AGPL-3.0-or-later.
