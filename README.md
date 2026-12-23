@@ -8,8 +8,8 @@ program that draws moving pictures and such a panel. It treats every dot that tu
 cost.
 
 It knows no device: buffers are plain bytes (0 black to 255 white), time is passed in, and
-the panel is a trait. The crate has no dependencies (one optional: `embedded-graphics-core`, for the feature of
-that name).
+the panel is a trait. The crate has no dependencies (two optional ones: `embedded-graphics-core` for the feature
+`embedded-graphics`, `fontdue` for the feature `truetype`).
 
 ## Parts
 
@@ -20,6 +20,7 @@ that name).
 | `surface` | A picture kept between looks: which tiles changed, and whether a dot really turned. A grey that hardly moved keeps its dots. |
 | `canvas` | A screen to draw on: rectangles, stepped boxes, lines, discs, rings, triangles, polygons, sprites and text, in black, white, a grey of dots or a plain grey. Every shape is clipped and notes the tiles in which a dot really changed, so drawing the same thing again sends nothing. |
 | `font`, `text` | Letters in square dots: a built-in font, fonts of your own bitmaps, widths and line breaking. |
+| `face` | Fonts read from files: BDF, PSF (versions 1 and 2) and, with the feature `truetype`, TrueType and OpenType turned into bitmaps at a size. Letters of any width, each with its own place on the line. |
 | `eg` | With the feature `embedded-graphics`: the canvas as a draw target of that crate, for its shapes, fonts and pictures. |
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
@@ -28,6 +29,12 @@ that name).
 ![Shapes and letters drawn by the example](docs/shapes.png)
 
 `cargo run --example shapes -- shapes.pgm` draws the picture above.
+
+![The built-in font and fonts read from BDF, PSF and TrueType files](docs/fonts.png)
+
+`cargo run --all-features --example fonts -- fonts.pgm a.bdf b.psf c.ttf:22` draws a line in
+each font given. Outlines are cut to black and white dots, without smoothing: a font drawn
+thin (the last two lines) falls apart at small sizes, where a regular or bold cut holds.
 
 ## A sketch
 

@@ -11,9 +11,13 @@ categories = ["graphics", "embedded", "rendering"]
 [features]
 # Tusche's canvas as a draw target of the `embedded-graphics` crate.
 embedded-graphics = ["dep:embedded-graphics-core"]
+# TrueType and OpenType fonts, turned into bitmaps at a size.
+truetype = ["dep:fontdue"]
 
 [dependencies]
 embedded-graphics-core = { version = "0.4", optional = true }
+
+fontdue = { version = "0.9", optional = true }
 
 [dev-dependencies]
 embedded-graphics = "0.8"

@@ -11,14 +11,15 @@
 //! - [`surface`]: the same, kept between pictures: which tiles changed, and whether a dot
 //!   really turned (a grey that hardly moved keeps its dots).
 //! - [`canvas`]: a screen to draw on with shapes and text, which knows the tiles in which a
-//!   dot really changed; [`font`] and [`text`] for its letters.
+//!   dot really changed; [`font`] and [`text`] for its letters, and [`face`] for fonts read
+//!   from files (BDF, PSF, TrueType).
 //! - [`tiles`]: the picture cut into tiles, and changed tiles as few rectangles.
 //! - [`pace`]: which tiles go to the panel when, never more than it takes.
 //! - [`panel`]: what a panel is to Tusche: a small trait and a description of its limits.
 //!
 //! Nothing here knows a device: buffers are plain bytes (0 black .. 255 white), time is
-//! passed in, and the panel is a trait. The crate has no dependencies unless the feature
-//! `embedded-graphics` is asked for.
+//! passed in, and the panel is a trait. The crate has no dependencies unless a feature that
+//! needs one is asked for (`embedded-graphics`, `truetype`).
 
 // Plain remainders and indexed loops read as the arithmetic they are.
 #![allow(
@@ -30,6 +31,7 @@
 pub mod canvas;
 #[cfg(feature = "embedded-graphics")]
 pub mod eg;
+pub mod face;
 pub mod font;
 pub mod pace;
 pub mod paint;
@@ -40,6 +42,7 @@ pub mod text;
 pub mod tiles;
 
 pub use canvas::{Canvas, Ink, Style};
+pub use face::{Face, FontError};
 pub use font::Font;
 pub use pace::{Leave, Out, Pace, Sender};
 pub use paint::{paint, Target, View};
