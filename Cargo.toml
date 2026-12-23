@@ -8,7 +8,15 @@ repository = "https://github.com/tahuffman1s/tusche"
 keywords = ["e-ink", "epaper", "dithering", "graphics"]
 categories = ["graphics", "embedded", "rendering"]
 
+[features]
+# Tusche's canvas as a draw target of the `embedded-graphics` crate.
+embedded-graphics = ["dep:embedded-graphics-core"]
+
 [dependencies]
+embedded-graphics-core = { version = "0.4", optional = true }
+
+[dev-dependencies]
+embedded-graphics = "0.8"
 
 # The comparisons with the programs Tusche was drawn out of run many pictures.
 [profile.test]

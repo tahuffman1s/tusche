@@ -14,7 +14,12 @@ fn sketch() {
     if let Some(out) = sender.step(now_ms) {
         for (part, mode) in [(&out.leave, Mode::Mono), (&out.tiles, Mode::Quick)] {
             let turned: Vec<usize> = part.iter().copied().filter(|&i| surface.draw(i)).collect();
-            let rects = tiles::rects(&turned, surface.grid(), sender.most_rects(now_ms), Join::Runs);
+            let rects = tiles::rects(
+                &turned,
+                surface.grid(),
+                sender.most_rects(now_ms),
+                Join::Runs,
+            );
             let _ = mode;
             n += rects.len();
             sender.flying(rects.len(), now_ms);

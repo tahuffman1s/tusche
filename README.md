@@ -8,7 +8,8 @@ program that draws moving pictures and such a panel. It treats every dot that tu
 cost.
 
 It knows no device: buffers are plain bytes (0 black to 255 white), time is passed in, and
-the panel is a trait. The crate has no dependencies.
+the panel is a trait. The crate has no dependencies (one optional: `embedded-graphics-core`, for the feature of
+that name).
 
 ## Parts
 
@@ -17,9 +18,16 @@ the panel is a trait. The crate has no dependencies.
 | `pattern` | Greys as black and white dots through a pattern fixed to the screen, so what stands still is the same dots in every picture. Built in: the 4×4 ordered pattern (17 greys), a 5×5 spread pattern (26) and a 3×3 centred one (10); any grid of thresholds can be given. |
 | `paint` | A picture of greys scaled onto panel dots through a pattern, at whole or fractional scales, in whole or in parts. |
 | `surface` | A picture kept between looks: which tiles changed, and whether a dot really turned. A grey that hardly moved keeps its dots. |
+| `canvas` | A screen to draw on: rectangles, stepped boxes, lines, discs, rings, triangles, polygons, sprites and text, in black, white, a grey of dots or a plain grey. Every shape is clipped and notes the tiles in which a dot really changed, so drawing the same thing again sends nothing. |
+| `font`, `text` | Letters in square dots: a built-in font, fonts of your own bitmaps, widths and line breaking. |
+| `eg` | With the feature `embedded-graphics`: the canvas as a draw target of that crate, for its shapes, fonts and pictures. |
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
 | `panel` | The `Panel` trait, the four kinds of update (`Quick`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
+
+![Shapes and letters drawn by the example](docs/shapes.png)
+
+`cargo run --example shapes -- shapes.pgm` draws the picture above.
 
 ## A sketch
 
@@ -55,8 +63,7 @@ thousands of made-up pictures: every answer must be the same, step for step.
 
 ## Status
 
-0.1: the parts above, tested. Not yet here: text and shapes, a presenter that drives a
-`Panel` by itself, the clean-up in greys when the picture stands still, and backends for
+0.1: the parts above, tested. Not yet here: a presenter that drives a `Panel` by itself, the clean-up in greys when the picture stands still, and backends for
 real devices.
 
 Licence: AGPL-3.0-or-later.
