@@ -21,7 +21,10 @@
 //! Time is passed in ([`SimPanel::at`]). [`SimPanel::view`] is what an eye would see at
 //! a moment.
 
-use std::collections::VecDeque;
+#[allow(unused_imports)]
+use crate::prelude::*;
+
+use alloc::collections::VecDeque;
 
 use crate::panel::{Frame, Full, Mode, Panel, Profile, Update};
 
@@ -55,8 +58,13 @@ impl Dot {
         if mode != Mode::Flash && new == self.asked {
             return;
         }
-        if mode == Mode::Quick && self.asked != 0 && self.asked != 255 {
-            // The quickest mode does not drive a dot from a grey.
+        let blind = match mode {
+            Mode::Quick => self.asked != 0 && self.asked != 255,
+            Mode::Quick4 => self.asked % 85 != 0,
+            _ => false,
+        };
+        if blind {
+            // The quick modes do not drive a dot from a grey that is not theirs.
             wear.blind += 1;
             return;
         }
@@ -67,7 +75,7 @@ impl Dot {
         // A quick turn leaves a little of what the dot was; a grey update takes most
         // of the shadows away, a flash all of them.
         let shadow = match mode {
-            Mode::Quick | Mode::Mono => (self.shadow
+            Mode::Quick | Mode::Quick4 | Mode::Mono => (self.shadow
                 + if new > self.asked { -SHADOW } else { SHADOW })
             .clamp(-SHADOW_MOST, SHADOW_MOST),
             Mode::Grey => self.shadow / 4,
@@ -84,7 +92,7 @@ impl Dot {
             then: None,
         };
         match mode {
-            Mode::Quick | Mode::Mono => wear.quick_turns += 1,
+            Mode::Quick | Mode::Quick4 | Mode::Mono => wear.quick_turns += 1,
             Mode::Grey | Mode::Flash => wear.grey_turns += 1,
         }
     }
@@ -237,7 +245,7 @@ impl SimPanel {
     }
 
     pub fn take_wear(&mut self) -> Wear {
-        std::mem::take(&mut self.wear)
+        core::mem::take(&mut self.wear)
     }
 }
 
@@ -258,6 +266,7 @@ impl Panel for SimPanel {
             ));
             let takes = match u.mode {
                 Mode::Quick => quick,
+                Mode::Quick4 => quick + quick / 4,
                 Mode::Mono => quick + quick / 2,
                 Mode::Grey => grey,
                 Mode::Flash => grey + grey / 3,
@@ -271,6 +280,7 @@ impl Panel for SimPanel {
                     // panel's sixteen greys.
                     let new = match u.mode {
                         Mode::Quick | Mode::Mono => (new >= 128) as u8 * 255,
+                        Mode::Quick4 => ((new as u16 + 42) / 85 * 85) as u8,
                         Mode::Grey | Mode::Flash => new / 17 * 17,
                     };
                     if !self.turns && now < d.start + d.takes as u64 {

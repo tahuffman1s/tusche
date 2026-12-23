@@ -9,16 +9,22 @@ keywords = ["e-ink", "epaper", "dithering", "graphics"]
 categories = ["graphics", "embedded", "rendering"]
 
 [features]
+default = ["std"]
+# The standard library. Without it the crate needs only `alloc` (for microcontrollers).
+std = []
 # Tusche's canvas as a draw target of the `embedded-graphics` crate.
 embedded-graphics = ["dep:embedded-graphics-core"]
 # TrueType and OpenType fonts, turned into bitmaps at a size.
-truetype = ["dep:skrifa", "dep:ab_glyph_rasterizer"]
+truetype = ["std", "dep:skrifa", "dep:ab_glyph_rasterizer"]
+# PSF fonts packed with gzip (.psf.gz, .psfu.gz), as they come with a system.
+gzip = ["std", "dep:miniz_oxide"]
 
 [dependencies]
 embedded-graphics-core = { version = "0.4", optional = true }
 
 skrifa = { version = "0.50", optional = true }
 ab_glyph_rasterizer = { version = "0.1", optional = true }
+miniz_oxide = { version = "0.9", optional = true }
 
 [dev-dependencies]
 embedded-graphics = "0.8"

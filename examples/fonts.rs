@@ -12,7 +12,10 @@ fn load(arg: &str) -> Result<Face, Box<dyn std::error::Error>> {
     if data.starts_with(b"STARTFONT") {
         return Ok(Face::from_bdf(std::str::from_utf8(&data)?)?);
     }
-    if data.starts_with(&[0x36, 0x04]) || data.starts_with(&[0x72, 0xb5, 0x4a, 0x86]) {
+    if data.starts_with(&[0x36, 0x04])
+        || data.starts_with(&[0x72, 0xb5, 0x4a, 0x86])
+        || data.starts_with(&[0x1f, 0x8b])
+    {
         return Ok(Face::from_psf(&data)?);
     }
     #[cfg(feature = "truetype")]

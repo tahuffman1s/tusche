@@ -62,6 +62,9 @@
 //! assert_eq!(panel.calls.len(), 1);
 //! ```
 
+#[allow(unused_imports)]
+use crate::prelude::*;
+
 use crate::canvas::Canvas;
 use crate::pace::{Pace, Sender};
 use crate::panel::{Frame, Mode, Panel, Rect, Update};
@@ -129,6 +132,9 @@ pub struct Options {
     /// Send a tile at once where what moves in it moves gently, and hold it where it
     /// moves fast. See the module text, "by its speed".
     pub by_speed: Option<BySpeed>,
+    /// The mode for what moves: [`Mode::Quick`], or [`Mode::Quick4`] for a picture drawn
+    /// in four greys.
+    pub quick: Mode,
 }
 
 impl Default for Options {
@@ -140,6 +146,7 @@ impl Default for Options {
             rest: None,
             per_dot: None,
             by_speed: None,
+            quick: Mode::Quick,
         }
     }
 }
@@ -200,6 +207,8 @@ pub struct Presenter {
     /// as the panel is given it (the picture's area as in `shown`).
     busy: Vec<u64>,
     out: Vec<u8>,
+    /// What is given to the panel is cut to this (of the screen), if set.
+    clip: Option<Rect>,
     stats: Stats,
 }
 
@@ -231,6 +240,7 @@ impl Presenter {
             rest_after: 0,
             busy: Vec::new(),
             out: Vec::new(),
+            clip: None,
             stats: Stats::default(),
         }
     }
@@ -249,6 +259,10 @@ impl Presenter {
         self.cells_rect(&Cells::one(i, self.grid))
     }
 
+    fn clipped(&self, r: Rect) -> Rect {
+        self.clip.map_or(r, |c| r.intersect(&c))
+    }
+
     fn cells_rect(&self, c: &Cells) -> Rect {
         let t = self.tile;
         Rect::new(
@@ -257,6 +271,30 @@ impl Presenter {
             (c.cols * t) as u32,
             (c.rows * t) as u32,
         )
+    }
+
+    /// Cut what is given to the panel to `clip` (of the screen): for a picture that
+    /// does not fill its tiles. A tile is still drawn and kept whole.
+    pub fn set_clip(&mut self, clip: Option<Rect>) {
+        self.clip = clip;
+    }
+
+    /// Another way of presenting from now on; what waits and what the panel has is kept.
+    pub fn set_options(&mut self, opts: Options) {
+        self.opts = opts;
+    }
+
+    /// Whether the panel has tile `i` as the screen `pixels` has it.
+    pub fn is_shown(&self, i: usize, pixels: &[u8], stride: usize) -> bool {
+        self.differs(i, pixels, stride) == 0
+    }
+
+    /// Tile `i` went to the panel by other means, as the screen `pixels` has it.
+    pub fn sent(&mut self, i: usize, pixels: &[u8], stride: usize) {
+        self.keep(i, pixels, stride);
+        if !self.out.is_empty() {
+            self.land(i, stride, None);
+        }
     }
 
     /// The sender, for its pace and what waits.
@@ -270,7 +308,7 @@ impl Presenter {
 
     /// The counts so far, which start again from nothing.
     pub fn take_stats(&mut self) -> Stats {
-        std::mem::take(&mut self.stats)
+        core::mem::take(&mut self.stats)
     }
 
     /// Tile `i` of the picture changed.
@@ -434,7 +472,7 @@ impl Presenter {
         stride: usize,
         mut draw: impl FnMut(usize, Rect, Pass, &mut [u8]),
     ) -> Flush {
-        if std::mem::take(&mut self.moved) {
+        if core::mem::take(&mut self.moved) {
             self.changed_ms = now_ms;
         }
         let Some(out) = self.sender.step(now_ms) else {
@@ -462,7 +500,17 @@ impl Presenter {
         let mut most = None;
         // Those that leave the greys first: the quickest mode would count their dots as
         // shown without driving them.
-        for (part, mode) in [(&out.leave, Mode::Mono), (&out.tiles, Mode::Quick)] {
+        for (part, mode) in [
+            (
+                &out.leave,
+                if self.opts.quick == Mode::Quick {
+                    Mode::Mono
+                } else {
+                    self.opts.quick
+                },
+            ),
+            (&out.tiles, self.opts.quick),
+        ] {
             let mut new = Vec::with_capacity(part.len());
             for &i in part {
                 draw(i, self.tile_rect(i), Pass::Quick, pixels);
@@ -495,7 +543,7 @@ impl Presenter {
             });
             let cells = tiles::rects(&new, self.grid, most, self.opts.join);
             updates.extend(cells.iter().map(|c| Update {
-                rect: self.cells_rect(c),
+                rect: self.clipped(self.cells_rect(c)),
                 mode,
             }));
             sent.append(&mut new);
