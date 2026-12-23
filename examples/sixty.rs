@@ -2,7 +2,7 @@
 //! raw grey frames on standard output, sixty a second.
 //!
 //! ```text
-//! cargo run --release --example sixty | ffmpeg -f rawvideo -pix_fmt gray -s 1240x520 \
+//! cargo run --release --example sixty | ffmpeg -f rawvideo -pix_fmt gray -s 1650x520 \
 //!     -r 60 -i - -pix_fmt yuv420p sixty.mp4
 //! ```
 //!
@@ -16,12 +16,12 @@
 
 use std::io::Write;
 
-use tusche::present::{Options, Presenter};
+use tusche::present::{BySpeed, Options, Presenter};
 use tusche::{Canvas, Font, Ink, Leave, Pace, Profile, Rect, SimPanel, Style};
 
 const SIDE: usize = 400;
 const TILE: u32 = 20;
-const W: usize = 1240;
+const W: usize = 1650;
 const H: usize = 520;
 /// A tick of the film's clock: a 240th of a second, in millionths.
 const TICK: u64 = 1_000_000 / 240;
@@ -91,30 +91,19 @@ struct Way {
     panel: SimPanel,
     /// The sum of how wrong the panel was at each frame, and how many frames.
     wrong: (f64, u64),
+    /// The same for the share of dots that are far from what they should be (more than
+    /// a third of the way from black to white): what an eye reads as wrong or blurred.
+    far: f64,
 }
 
 impl Way {
-    fn new(
-        name: &'static str,
-        note: &'static str,
-        every: u64,
-        pace: Pace,
-        per_dot: Option<u64>,
-    ) -> Way {
+    fn new(name: &'static str, note: &'static str, every: u64, pace: Pace, opts: Options) -> Way {
         let area = Rect::new(0, 0, SIDE as u32, SIDE as u32);
         let mut canvas = Canvas::new(SIDE, SIDE);
         canvas.set_tiles(area, TILE);
         canvas.fill(Ink::White);
         canvas.take_damage(&mut Vec::new());
-        let mut show = Presenter::new(
-            area,
-            TILE,
-            pace,
-            Options {
-                per_dot,
-                ..Options::default()
-            },
-        );
+        let mut show = Presenter::new(area, TILE, pace, opts);
         show.redrawn_quick(&canvas.frame());
         Way {
             name,
@@ -122,8 +111,13 @@ impl Way {
             every,
             canvas,
             show,
-            panel: SimPanel::new(SIDE, SIDE, Profile::default()),
+            panel: if std::env::var("TUSCHE_NO_TURN").is_ok() {
+                SimPanel::new(SIDE, SIDE, Profile::default()).without_turning()
+            } else {
+                SimPanel::new(SIDE, SIDE, Profile::default())
+            },
             wrong: (0.0, 0),
+            far: 0.0,
         }
     }
 }
@@ -140,29 +134,52 @@ fn main() {
         ..Pace::default()
     };
     let fast = Pace::looks(&profile, 60);
+    let turn = std::env::var("TUSCHE_TURN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let by_speed = Options {
+        by_speed: Some(BySpeed {
+            dot_ms: profile.quick_ms,
+            turn_percent: turn,
+        }),
+        ..Options::default()
+    };
+    let per_dot = Options {
+        per_dot: Some(profile.quick_ms),
+        ..Options::default()
+    };
     let mut ways = [
         Way::new(
             "25 A SECOND, TILE BY TILE",
             "A TILE AGAIN AFTER 0.12 S: AS THE GAMES ARE NOW",
             240 * 40 / 1000 + 1,
             steady,
-            None,
+            Options::default(),
         ),
         Way::new(
             "60 A SECOND, TILE BY TILE",
             "DOTS ARE TURNED ROUND ON THEIR WAY",
             4,
             fast,
-            None,
+            Options::default(),
         ),
         Way::new(
             "60 A SECOND, DOT BY DOT",
             "A DOT IS ASKED TO TURN ONLY WHEN IT HAS ARRIVED",
             4,
             fast,
-            Some(profile.quick_ms),
+            per_dot,
+        ),
+        Way::new(
+            "60 A SECOND, BY ITS SPEED",
+            "AT ONCE WHERE IT MOVES GENTLY, HELD WHERE FAST",
+            4,
+            fast,
+            by_speed,
         ),
     ];
+    let measure = std::env::args().any(|a| a == "--measure");
     let mut want = Canvas::new(SIDE, SIDE);
     let mut page = Canvas::new(W, H);
     let mut out = std::io::stdout().lock();
@@ -180,7 +197,8 @@ fn main() {
             report(&ways, parts[part].3);
             part += 1;
             part_end += parts[part].0;
-            ways.iter_mut().for_each(|w| w.wrong = (0.0, 0));
+            ways.iter_mut()
+                .for_each(|w| (w.wrong, w.far) = ((0.0, 0), 0.0));
         }
         let (_, speed, slowed, head) = parts[part];
         // The picture's own time goes at the part's speed.
@@ -217,6 +235,12 @@ fn main() {
                 .map(|(a, b)| a.abs_diff(*b) as u64)
                 .sum();
             w.wrong.0 += off as f64 / (255.0 * view.len() as f64);
+            w.far += view
+                .iter()
+                .zip(want.pixels())
+                .filter(|(a, b)| a.abs_diff(**b) > 85)
+                .count() as f64
+                / view.len() as f64;
             w.wrong.1 += 1;
             for row in 0..SIDE {
                 frame[(y0 + row) * W + x0..(y0 + row) * W + x0 + SIDE]
@@ -245,13 +269,15 @@ fn main() {
         for (i, p) in page.pixels().iter().enumerate() {
             let (x, y) = (i % W, i / W);
             let inside =
-                (46..46 + SIDE).contains(&y) && (10..W - 10).contains(&x) && (x - 10) % 410 < SIDE;
+                (46..46 + SIDE).contains(&y) && (10..W).contains(&x) && (x - 10) % 410 < SIDE;
             if !inside && y >= 34 {
                 frame[i] = *p;
             }
         }
-        out.write_all(&frame)
-            .expect("the frame could not be written");
+        if !measure {
+            out.write_all(&frame)
+                .expect("the frame could not be written");
+        }
     }
     report(&ways, parts[part].3);
 }
@@ -262,9 +288,10 @@ fn report(ways: &[Way], part: &str) {
     for w in ways {
         let (s, wear) = (w.show.stats(), w.panel.wear());
         eprintln!(
-            "  {:<28} wrong {:4.1}%  calls so far {:>4} ({} refused)  dots turned {:>7}  turned round {:>7}",
+            "  {:<28} wrong {:4.1}%  far off {:4.1}%  calls so far {:>4} ({} refused)  dots turned {:>7}  turned round {:>7}",
             w.name,
             100.0 * w.wrong.0 / w.wrong.1.max(1) as f64,
+            100.0 * w.far / w.wrong.1.max(1) as f64,
             s.presents,
             s.refused,
             wear.quick_turns,

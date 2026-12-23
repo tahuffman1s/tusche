@@ -33,6 +33,12 @@
 //!   panel or a driver that cannot turn a dot round (there, an update that touches a
 //!   dot on its way has to wait for it). What moves leaves a longer trail this way.
 //!
+//! - **By its speed** ([`Options::by_speed`]): tile by tile, but a tile is held back when
+//!   too many of the dots it would turn are still on their way. Where the picture moves
+//!   gently (an edge that comes to new dots at every look) nothing is on its way and the
+//!   tile goes out at every look; where it moves fast, the tile waits and then goes as a
+//!   whole picture, instead of as a blur of dots turned round.
+//!
 //! `examples/sixty.rs` films both beside the steady pace on the simulated panel and
 //! measures how far each is from the picture: with dots that can be turned round, tile
 //! by tile at sixty looks is the closest (about a quarter less wrong than a tile every
@@ -96,6 +102,17 @@ impl Default for Rest {
     }
 }
 
+/// Pacing a tile by how fast its picture moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BySpeed {
+    /// How long a dot takes to turn in the quick mode (ms).
+    pub dot_ms: u64,
+    /// A tile goes out at once when no more than this share (percent) of the dots it
+    /// would turn are still on their way from an earlier picture; otherwise it is held
+    /// until they have arrived.
+    pub turn_percent: u8,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// How changed tiles are gathered into rectangles.
@@ -109,6 +126,9 @@ pub struct Options {
     /// Pace every dot by itself: how long a dot takes to turn in the quick mode (ms).
     /// For a panel that cannot turn a dot round on its way; see the module text.
     pub per_dot: Option<u64>,
+    /// Send a tile at once where what moves in it moves gently, and hold it where it
+    /// moves fast. See the module text, "by its speed".
+    pub by_speed: Option<BySpeed>,
 }
 
 impl Default for Options {
@@ -119,6 +139,7 @@ impl Default for Options {
             whole_after_full: false,
             rest: None,
             per_dot: None,
+            by_speed: None,
         }
     }
 }
@@ -330,13 +351,22 @@ impl Presenter {
         }
     }
 
-    /// Dot by dot: tile `i` as the panel can take it now, into `out`. The dots that are
-    /// free and should be other than they are, are as the screen has them; the rest as
-    /// the panel has them. Returns how many go, and how many must wait.
-    fn stage(&mut self, i: usize, pixels: &[u8], stride: usize, now_ms: u64) -> (usize, usize) {
+    /// Tile `i` as the panel can take it now, into `out`, and how many dots go and how
+    /// many must wait. Dot by dot (`whole` none): the dots that are free and should be
+    /// other than they are go, the rest stay as the panel has them. By its speed
+    /// (`whole` a percentage): every dot that should change goes, on its way or not,
+    /// unless more than that share of them are on their way: then none goes.
+    fn stage(
+        &mut self,
+        i: usize,
+        pixels: &[u8],
+        stride: usize,
+        now_ms: u64,
+        whole: Option<u8>,
+    ) -> (usize, usize) {
         let (t, w) = (self.tile, self.area.w as usize);
         let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
-        let (mut go, mut wait) = (0, 0);
+        let (mut free, mut busy) = (0, 0);
         for row in y..y + t {
             let o = (self.area.y as usize + row) * stride + self.area.x as usize + x;
             let at = row * w + x;
@@ -347,14 +377,28 @@ impl Presenter {
                 if pixels[o + k] != self.shown[at + k] {
                     if self.busy[at + k] <= now_ms {
                         self.out[o + k] = pixels[o + k];
-                        go += 1;
+                        free += 1;
                     } else {
-                        wait += 1;
+                        busy += 1;
                     }
                 }
             }
         }
-        (go, wait)
+        let Some(percent) = whole else {
+            return (free, busy);
+        };
+        if busy * 100 > (free + busy) * percent as usize {
+            // Too much of it is on its way: nothing of it goes.
+            self.land(i, stride, None);
+            return (0, free + busy);
+        }
+        if busy > 0 {
+            for row in y..y + t {
+                let o = (self.area.y as usize + row) * stride + self.area.x as usize + x;
+                self.out[o..o + t].copy_from_slice(&pixels[o..o + t]);
+            }
+        }
+        (free + busy, 0)
     }
 
     /// Dot by dot: the panel took tile `i` as `out` has it (its dots are on their way
@@ -396,7 +440,10 @@ impl Presenter {
         let Some(out) = self.sender.step(now_ms) else {
             return self.rest(now_ms, panel, pixels, stride, draw);
         };
-        let dot_ms = self.opts.per_dot;
+        // Dot by dot or by its speed: how long a dot takes, and the share of dots on
+        // their way a tile may go with (by its speed only).
+        let whole = self.opts.by_speed.map(|b| b.turn_percent);
+        let dot_ms = self.opts.by_speed.map(|b| b.dot_ms).or(self.opts.per_dot);
         if dot_ms.is_some() && self.out.len() != pixels.len() {
             // The screen as the panel is given it: the picture's area as the panel has it.
             self.out = pixels.to_vec();
@@ -421,7 +468,7 @@ impl Presenter {
                 draw(i, self.tile_rect(i), Pass::Quick, pixels);
                 let turned = match dot_ms {
                     Some(_) => {
-                        let (go, wait) = self.stage(i, pixels, stride, now_ms);
+                        let (go, wait) = self.stage(i, pixels, stride, now_ms, whole);
                         if wait > 0 {
                             later.push(i);
                         }
