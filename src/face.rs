@@ -266,7 +266,7 @@ impl Face {
             return bad("a letter of an impossible size");
         }
         let end = start
-            .checked_add(count.checked_mul(size).unwrap_or(usize::MAX))
+            .checked_add(count.saturating_mul(size))
             .filter(|e| *e <= data.len());
         let Some(end) = end else {
             return bad("it is shorter than it says");
