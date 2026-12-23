@@ -222,6 +222,20 @@ impl Sender {
             .extend(std::iter::repeat_n(now_ms + self.pace.flight_ms, count));
     }
 
+    /// `count` updates went out now that the panel is busy with for `ms` (a mode slower
+    /// than the quick one).
+    pub fn flying_for(&mut self, count: usize, now_ms: u64, ms: u64) {
+        self.flight.extend(std::iter::repeat_n(now_ms + ms, count));
+        // Kept in the order they land.
+        self.flight.make_contiguous().sort_unstable();
+    }
+
+    /// These tiles are on the panel in its greys now (they were shown in a grey mode):
+    /// the next time one changes it leaves the greys ([`Out::leave`]).
+    pub fn freshen(&mut self, tiles: &[usize]) {
+        tiles.iter().for_each(|&i| self.fresh[i] = true);
+    }
+
     /// Room for this many more updates now.
     pub fn room(&mut self, now_ms: u64) -> usize {
         while self.flight.front().is_some_and(|t| *t <= now_ms) {

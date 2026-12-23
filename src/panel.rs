@@ -107,3 +107,36 @@ impl Default for Profile {
         }
     }
 }
+
+/// A panel that shows nothing and keeps what it was asked to show: for tests, and to see
+/// what a program sends.
+#[derive(Clone, Debug, Default)]
+pub struct Recorder {
+    /// Every call that was taken: its updates, in order.
+    pub calls: Vec<Vec<Update>>,
+    /// The screen as of the last call taken.
+    pub screen: Vec<u8>,
+    /// While set, the panel is full: calls are refused (and counted).
+    pub full: bool,
+    pub refused: usize,
+}
+
+impl Recorder {
+    /// Every update taken, call after call.
+    pub fn updates(&self) -> impl Iterator<Item = &Update> {
+        self.calls.iter().flatten()
+    }
+}
+
+impl Panel for Recorder {
+    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Full> {
+        if self.full {
+            self.refused += 1;
+            return Err(Full);
+        }
+        self.calls.push(updates.to_vec());
+        self.screen.clear();
+        self.screen.extend_from_slice(frame.pixels);
+        Ok(())
+    }
+}

@@ -1,29 +1,18 @@
-use tusche::{tiles, Join, Mode, Pace, Pattern, Profile, Sender, Surface, View};
+//! The sketch in the README, so that it stays true.
+use tusche::present::{Flush, Options, Presenter};
+use tusche::{Canvas, Ink, Pace, Recorder, Rect};
+
 #[test]
 fn sketch() {
-    let frame = vec![0u8; 320 * 200];
-    let now_ms = 0u64;
-    let view = View::scaled(320, 200, 5, 2);
-    let mut surface = Surface::new(view, 8, Pattern::bayer4(), 10);
-    surface.set_greys(Surface::plain_greys());
-    let mut sender = Sender::new(surface.grid(), Pace::of(&Profile::default()));
-    let mut changed = Vec::new();
-    surface.look(&frame, &mut changed);
-    changed.iter().for_each(|&i| sender.mark(i));
-    let mut n = 0;
-    if let Some(out) = sender.step(now_ms) {
-        for (part, mode) in [(&out.leave, Mode::Mono), (&out.tiles, Mode::Quick)] {
-            let turned: Vec<usize> = part.iter().copied().filter(|&i| surface.draw(i)).collect();
-            let rects = tiles::rects(
-                &turned,
-                surface.grid(),
-                sender.most_rects(now_ms),
-                Join::Runs,
-            );
-            let _ = mode;
-            n += rects.len();
-            sender.flying(rects.len(), now_ms);
-        }
-    }
-    assert_eq!(n, 1);
+    let (mut panel, now_ms, x, y) = (Recorder::default(), 0, 100, 100);
+    let area = Rect::new(0, 0, 800, 600);
+    let mut canvas = Canvas::new(800, 600);
+    canvas.set_tiles(area, 20);
+    let mut show = Presenter::new(area, 20, Pace::default(), Options::default());
+
+    canvas.fill(Ink::White);
+    canvas.disc(x, y, 30, Ink::Black);
+    let (done, stray) = show.flush_canvas(now_ms, &mut panel, &mut canvas);
+    assert!(matches!(done, Flush::Sent { .. }) && stray.is_none());
+    assert_eq!(panel.calls.len(), 1);
 }

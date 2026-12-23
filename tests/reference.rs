@@ -13,8 +13,11 @@ mod inkfiend;
 #[path = "reference/inkfiend_dots.rs"]
 mod inkfiend_dots;
 
+use tusche::present::{Options, Presenter};
 use tusche::tiles::{rects, Join};
-use tusche::{Cells, Grid, Leave, Pace, Pattern, Sender, Surface, View};
+use tusche::{
+    Cells, Grid, Leave, Mode, Pace, Pattern, Recorder, Rect, Sender, Surface, Update, View,
+};
 
 /// Made-up numbers, the same every run.
 struct Rng(u64);
@@ -346,4 +349,159 @@ fn the_dots_are_inkfiends() {
         assert!(a.dots == b.dots(), "look {look}");
         assert!((0..b.grid().len()).all(|i| a.pending(i) == b.pending(i)));
     }
+}
+
+/// Inkfiend's whole loop (apps/inkfiend/src/run.rs, `Play::look` and `Play::flush`): its
+/// dots and its sender, tiles owed when the panel is full, and what it gives the panel.
+#[test]
+fn the_presenter_is_inkfiends_loop() {
+    use inkfiend as old;
+    use inkfiend_dots as dots;
+    // The picture on a screen wider and taller than it, as the program has it.
+    const AT: (usize, usize) = (12, 40);
+    const SCREEN: (usize, usize) = (825, 600);
+    let picture = Rect::new(AT.0 as i32, AT.1 as i32, dots::PW as u32, dots::PH as u32);
+    let grid = Grid::new(old::COLS, old::ROWS);
+    let pace = Pace {
+        gap_ms: 120,
+        big_percent: 30,
+        settle_ms: None,
+        max_in_flight: 32,
+        flight_ms: 300,
+        backoff_ms: 80,
+        backoff_most_ms: 640,
+        max_rects: 6,
+        leave: Leave::First,
+    };
+    let mut rng = Rng(0x5eed_f00d_1dea_0004);
+    let palette: Vec<u8> = (0..768).map(|_| rng.below(256) as u8).collect();
+    let greys = dots::greys(&palette, dots::Light::Brighter);
+
+    // As it was.
+    let (mut a_dots, mut a_send) = (dots::Dots::default(), old::Sender::default());
+    let (mut a_screen, mut owed) = (vec![255u8; SCREEN.0 * SCREEN.1], vec![false; grid.len()]);
+    a_dots.set_greys(greys);
+    // With Tusche.
+    let view = View::scaled(dots::W, dots::H, 5, 2).with_phase(1);
+    let mut surface = Surface::new(view, dots::TILE, Pattern::bayer4(), dots::HYSTERESIS as u8);
+    surface.set_greys(greys);
+    let mut show = Presenter::new(picture, dots::PTILE as u32, pace, Options::default());
+    let mut b_screen = vec![255u8; SCREEN.0 * SCREEN.1];
+    let mut panel = Recorder::default();
+    show.redrawn(&tusche::Frame {
+        pixels: &b_screen,
+        width: SCREEN.0,
+        height: SCREEN.1,
+    });
+
+    let blit = |screen: &mut [u8], from: &[u8], i: usize| {
+        let (tx, ty) = (i % old::COLS, i / old::COLS);
+        for y in ty * dots::PTILE..(ty + 1) * dots::PTILE {
+            let o = (AT.1 + y) * SCREEN.0 + AT.0 + tx * dots::PTILE;
+            screen[o..o + dots::PTILE].copy_from_slice(
+                &from[y * dots::PW + tx * dots::PTILE..y * dots::PW + (tx + 1) * dots::PTILE],
+            );
+        }
+    };
+    let mut frame = vec![0u8; dots::W * dots::H];
+    let (mut changed, mut now, mut sent) = (Vec::new(), 0u64, 0);
+    for look in 0..4000 {
+        now = later(&mut rng, now);
+        if rng.one_in(400) {
+            // The whole picture drawn afresh and shown by other means.
+            a_dots.draw_all();
+            (0..grid.len()).for_each(|i| blit(&mut a_screen, &a_dots.dots, i));
+            owed.fill(false);
+            a_send.redrawn();
+            surface.draw_all();
+            (0..grid.len()).for_each(|i| surface.blit(i, &mut b_screen, SCREEN.0, AT));
+            show.redrawn(&tusche::Frame {
+                pixels: &b_screen,
+                width: SCREEN.0,
+                height: SCREEN.1,
+            });
+        }
+        // The game's picture: still, shimmering a little, things passing, or all new.
+        match rng.below(10) {
+            0 => frame.iter_mut().for_each(|p| *p = rng.below(256) as u8),
+            1..=3 => {}
+            4 | 5 => (0..200).for_each(|_| {
+                let at = rng.below(frame.len() as u64);
+                frame[at] = frame[at].wrapping_add(1);
+            }),
+            _ => {
+                for _ in 0..rng.below(12) {
+                    let (x, y, v) = (rng.below(290), rng.below(185), rng.below(256) as u8);
+                    for row in y..y + 1 + rng.below(14) {
+                        frame[row * dots::W + x..row * dots::W + x + 1 + rng.below(28)].fill(v);
+                    }
+                }
+            }
+        }
+        let full = rng.one_in(18);
+
+        // As it was.
+        a_dots.look(&frame, &mut changed);
+        changed.iter().for_each(|&i| a_send.mark(i));
+        let mut a_call: Option<Vec<Update>> = None;
+        if let Some(out) = a_send.step(now) {
+            let mut tiles = Vec::new();
+            for &i in &out.tiles {
+                if a_dots.draw(i) || owed[i] {
+                    owed[i] = false;
+                    blit(&mut a_screen, &a_dots.dots, i);
+                    tiles.push(i);
+                }
+            }
+            if !tiles.is_empty() {
+                let most = a_send.most_rects(now);
+                let list: Vec<Update> = old::rects(&tiles, most)
+                    .iter()
+                    .map(|r| Update {
+                        rect: Rect::new(
+                            picture.x + (r.col * dots::PTILE) as i32,
+                            picture.y + (r.row * dots::PTILE) as i32,
+                            (r.cols * dots::PTILE) as u32,
+                            (r.rows * dots::PTILE) as u32,
+                        ),
+                        mode: if out.leave { Mode::Mono } else { Mode::Quick },
+                    })
+                    .collect();
+                if full {
+                    tiles.iter().for_each(|&i| owed[i] = true);
+                    a_send.not_sent(&tiles, now);
+                } else {
+                    a_send.flying(list.len(), now);
+                    a_call = Some(list);
+                }
+            }
+        }
+
+        // With Tusche.
+        surface.look(&frame, &mut changed);
+        changed.iter().for_each(|&i| show.mark(i));
+        panel.full = full;
+        let before = panel.calls.len();
+        show.flush(now, &mut panel, &mut b_screen, SCREEN.0, |i, _, _, px| {
+            surface.draw(i);
+            surface.blit(i, px, SCREEN.0, AT);
+        });
+        let b_call = panel.calls.get(before).cloned();
+
+        assert_eq!(a_call, b_call, "look {look} at {now}");
+        assert_eq!(a_send.at_rest(), show.at_rest(), "look {look}");
+        if a_call.is_some() {
+            sent += 1;
+            assert!(
+                panel.screen == a_screen,
+                "look {look}: the screen given to the panel"
+            );
+        }
+    }
+    assert!(
+        sent > 800 && panel.refused > 30,
+        "{sent} pictures went out, {} were refused",
+        panel.refused
+    );
+    assert_eq!(show.stats().presents, sent);
 }

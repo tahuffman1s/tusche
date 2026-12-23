@@ -24,6 +24,7 @@ the panel is a trait. The crate has no dependencies (optional ones only: `embedd
 | `eg` | With the feature `embedded-graphics`: the canvas as a draw target of that crate, for its shapes, fonts and pictures. |
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
+| `present` | The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
 | `panel` | The `Panel` trait, the four kinds of update (`Quick`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
 
 ![Shapes and letters drawn by the example](docs/shapes.png)
@@ -48,26 +49,24 @@ font.ttf:13` draws a font both ways (above, at twice its size).
 ## A sketch
 
 ```rust
-use tusche::{tiles, Join, Mode, Pace, Pattern, Profile, Sender, Surface, View};
+use tusche::present::{Options, Presenter};
+use tusche::{Canvas, Ink, Pace, Rect};
 
-let view = View::scaled(320, 200, 5, 2);            // 2.5 panel dots a dot
-let mut surface = Surface::new(view, 8, Pattern::bayer4(), 10);
-surface.set_greys(Surface::plain_greys());
-let mut sender = Sender::new(surface.grid(), Pace::of(&Profile::default()));
-let mut changed = Vec::new();
+let area = Rect::new(0, 0, 800, 600);
+let mut canvas = Canvas::new(800, 600);
+canvas.set_tiles(area, 20);
+let mut show = Presenter::new(area, 20, Pace::default(), Options::default());
 
-// At every look at the program's picture:
-surface.look(&frame, &mut changed);
-changed.iter().for_each(|&i| sender.mark(i));
-if let Some(out) = sender.step(now_ms) {
-    for (part, mode) in [(&out.leave, Mode::Mono), (&out.tiles, Mode::Quick)] {
-        let turned: Vec<usize> = part.iter().copied().filter(|&i| surface.draw(i)).collect();
-        let rects = tiles::rects(&turned, surface.grid(), sender.most_rects(now_ms), Join::Runs);
-        // blit the tiles into the screen, present `rects` in `mode`, then:
-        sender.flying(rects.len(), now_ms);         // or sender.not_sent(&turned, now_ms)
-    }
-}
+// At every look: draw the picture, then send what is due of it.
+canvas.fill(Ink::White);
+canvas.disc(x, y, 30, Ink::Black);
+show.flush_canvas(now_ms, &mut panel, &mut canvas);
 ```
+
+`panel` is anything that is a `Panel`: one method that takes the screen and a list of
+rectangles, each in one of four modes. A program with a picture of its own (an emulator, a
+3D view) gives it to a `Surface` and has the presenter ask for the tiles that are due
+(`Presenter::flush`).
 
 ## Where it comes from
 
@@ -75,11 +74,12 @@ Tusche was drawn out of three programs for [Rosie](https://github.com/tahuffman1
 Inkboy (Game Boy), Inkfiend (the Doom engine) and Inkblade (a 3D game made for the panel),
 each of which had its own copy of this code. `tests/reference/` keeps their senders and
 dots as they were, and `tests/reference.rs` runs them side by side with Tusche on tens of
-thousands of made-up pictures: every answer must be the same, step for step.
+thousands of made-up pictures: every answer must be the same, step for step. Inkfiend's
+whole loop, from the game's picture to what the panel is given, is run against the
+presenter in the same way.
 
 ## Status
 
-0.1: the parts above, tested. Not yet here: a presenter that drives a `Panel` by itself, the clean-up in greys when the picture stands still, and backends for
-real devices.
+0.1: the parts above, tested. Not yet here: backends for real devices.
 
 Licence: AGPL-3.0-or-later.

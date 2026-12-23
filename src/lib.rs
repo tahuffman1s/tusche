@@ -15,6 +15,8 @@
 //!   from files (BDF, PSF, TrueType).
 //! - [`tiles`]: the picture cut into tiles, and changed tiles as few rectangles.
 //! - [`pace`]: which tiles go to the panel when, never more than it takes.
+//! - [`present`]: the loop that joins them: what is due is drawn, gathered into
+//!   rectangles and given to the panel, and what the panel refuses is sent again.
 //! - [`panel`]: what a panel is to Tusche: a small trait and a description of its limits.
 //!
 //! Nothing here knows a device: buffers are plain bytes (0 black .. 255 white), time is
@@ -37,6 +39,7 @@ pub mod pace;
 pub mod paint;
 pub mod panel;
 pub mod pattern;
+pub mod present;
 pub mod surface;
 pub mod text;
 pub mod tiles;
@@ -46,7 +49,8 @@ pub use face::{Face, FontError};
 pub use font::Font;
 pub use pace::{Leave, Out, Pace, Sender};
 pub use paint::{paint, Target, View};
-pub use panel::{Frame, Full, Mode, Panel, Profile, Rect, Update};
+pub use panel::{Frame, Full, Mode, Panel, Profile, Recorder, Rect, Update};
 pub use pattern::Pattern;
+pub use present::Presenter;
 pub use surface::Surface;
 pub use tiles::{Cells, Grid, Join};
