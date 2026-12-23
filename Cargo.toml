@@ -1,0 +1,15 @@
+[package]
+name = "tusche"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+description = "A low-level graphics API for e-ink: greys as dots, tiles, and pacing what goes to the panel"
+repository = "https://github.com/tahuffman1s/tusche"
+keywords = ["e-ink", "epaper", "dithering", "graphics"]
+categories = ["graphics", "embedded", "rendering"]
+
+[dependencies]
+
+# The comparisons with the programs Tusche was drawn out of run many pictures.
+[profile.test]
+opt-level = 2
