@@ -61,6 +61,18 @@ fn main() {
                     Ink::Black,
                 );
                 y += 12 + face.line_height() + 14;
+                if face.is_smooth() {
+                    // The same in the panel's greys, for text that stands still.
+                    c.print_smooth(
+                        &face,
+                        "Sphinx of black quartz, judge my vow. Égalité — 0123456789",
+                        12,
+                        y - 12,
+                        0,
+                        255,
+                    );
+                    y += face.line_height() + 6;
+                }
             }
             Err(e) => eprintln!("{arg}: {e}"),
         }

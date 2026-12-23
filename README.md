@@ -35,7 +35,8 @@ the panel is a trait. The crate has no dependencies (two optional ones: `embedde
 `cargo run --all-features --example fonts -- fonts.pgm a.bdf b.psf c.ttf:22` draws a line in
 each font given. Outlines are cut to black and white dots, without smoothing; a stroke
 thinner than a dot is kept one dot wide all along, so a thin font (the last two lines)
-stays whole at small sizes.
+stays whole at small sizes. `Canvas::print_smooth` draws the same face with smooth edges
+in the panel's sixteen greys, for text that stands still.
 
 ## A sketch
 

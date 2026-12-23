@@ -30,6 +30,8 @@ pub struct Glyph {
     /// How far the pen moves on.
     pub advance: i32,
     at: usize,
+    /// Where its coverage is, for a face that has it.
+    soft: Option<usize>,
 }
 
 /// A font read from a file.
@@ -43,6 +45,9 @@ pub struct Face {
     bits: Vec<u8>,
     /// The glyph for a character the face does not have.
     missing: Option<Glyph>,
+    /// How much of each dot the outline covers (0 to 255), a byte a dot, for faces cut
+    /// from outlines: for text in greys.
+    cover: Vec<u8>,
 }
 
 /// Why a font could not be read.
@@ -72,6 +77,7 @@ impl Face {
             glyphs: Vec::new(),
             bits: Vec::new(),
             missing: None,
+            cover: Vec::new(),
         }
     }
 
@@ -136,6 +142,20 @@ impl Face {
     pub fn row(&self, g: &Glyph, y: usize) -> &[u8] {
         let n = g.w.div_ceil(8);
         &self.bits[g.at + y * n..g.at + (y + 1) * n]
+    }
+
+    /// Whether the face has, for each dot of its letters, how much of it the outline
+    /// covers: a face cut from outlines has, and can be drawn in greys
+    /// ([`Canvas::print_smooth`](crate::Canvas::print_smooth)).
+    pub fn is_smooth(&self) -> bool {
+        !self.cover.is_empty()
+    }
+
+    /// Row `y` of how much of each dot of a glyph is covered (0 to 255), if the face
+    /// has it.
+    pub fn cover(&self, g: &Glyph, y: usize) -> Option<&[u8]> {
+        g.soft
+            .map(|at| &self.cover[at + y * g.w..at + (y + 1) * g.w])
     }
 
     /// How wide a line of text is, each dot of the face `scale` panel dots.
@@ -215,6 +235,7 @@ impl Face {
                             top: y + h,
                             advance: advance.unwrap_or(w + x),
                             at: 0,
+                            soft: None,
                         };
                         face.add(ch, g, &rows);
                     }
@@ -317,6 +338,7 @@ impl Face {
                 top: face.ascent,
                 advance: w as i32,
                 at: 0,
+                soft: None,
             };
             for (k, ch) in chars.iter().enumerate() {
                 if k == 0 {
@@ -391,11 +413,13 @@ impl Face {
             let (w, h) = (fw / FINE, fh / FINE);
             let (plain, cover) = font.rasterize(ch, px);
             let mut covered = vec![false; w * h];
+            let mut soft = vec![0u8; w * h];
             for (i, c) in cover.iter().enumerate() {
                 let x = plain.xmin - x0 + (i % plain.width) as i32;
                 let y = -(plain.ymin + plain.height as i32) - down + (i / plain.width) as i32;
-                if *c >= cut.max(1) && x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
-                    covered[y as usize * w + x as usize] = true;
+                if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                    covered[y as usize * w + x as usize] = *c >= cut.max(1);
+                    soft[y as usize * w + x as usize] = *c;
                 }
             }
             let dots = cut_fine(&ink, fw, fh, &covered);
@@ -412,7 +436,9 @@ impl Face {
                 top: -down,
                 advance,
                 at: 0,
+                soft: Some(face.cover.len()),
             };
+            face.cover.extend_from_slice(&soft);
             face.add(ch, g, &rows);
         }
         face.finish()
@@ -621,6 +647,53 @@ impl crate::Canvas {
                 }
             }
             pen += g.advance * scale;
+        }
+    }
+
+    /// One line of text with smooth edges, in greys: `ink` on `paper` (0 black to 255
+    /// white), in the panel's sixteen greys. For text that stands still and is shown in
+    /// the panel's grey mode: the quick mode shows black and white only, and there
+    /// [`print`](Self::print) is the one to use. A face without coverage (a bitmap font)
+    /// is drawn as `print` draws it.
+    ///
+    /// The edges are mixed from `ink` and `paper`, not from what is on the canvas, so
+    /// that drawing the same text again changes nothing.
+    pub fn print_smooth(&mut self, face: &Face, s: &str, x: i32, y: i32, ink: u8, paper: u8) {
+        if !face.is_smooth() {
+            return self.print(face, s, x, y, 1, crate::Ink::Grey(ink));
+        }
+        let (mut pen, line) = (x, y + face.ascent());
+        for ch in s.chars() {
+            let Some(g) = face.glyph(ch) else { continue };
+            for row in 0..g.h {
+                let Some(cover) = face.cover(&g, row) else {
+                    break;
+                };
+                // Of the panel's sixteen greys, the nearest to the mix.
+                let grey = |c: u8| {
+                    let v = paper as i32 + (ink as i32 - paper as i32) * c as i32 / 255;
+                    ((v * 15 + 127) / 255 * 17) as u8
+                };
+                // Runs of dots of one grey as one span each.
+                let mut col = 0;
+                while col < g.w {
+                    let v = grey(cover[col]);
+                    let start = col;
+                    while col < g.w && grey(cover[col]) == v {
+                        col += 1;
+                    }
+                    if cover[start] != 0 {
+                        let x0 = pen + g.left + start as i32;
+                        self.span(
+                            line + row as i32 - g.top,
+                            x0,
+                            x0 + (col - start) as i32,
+                            crate::Ink::Grey(v),
+                        );
+                    }
+                }
+            }
+            pen += g.advance;
         }
     }
 

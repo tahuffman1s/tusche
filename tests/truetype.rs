@@ -83,3 +83,43 @@ fn a_bigger_size_and_a_lower_cut_have_more_ink() {
         "no letter of the font was asked for"
     );
 }
+
+#[test]
+fn text_in_greys_has_smooth_edges_and_is_the_same_drawn_twice() {
+    let f = Face::from_ttf(FONT, 24.0, &LATIN).unwrap();
+    assert!(f.is_smooth());
+    let mut c = Canvas::new(300, 50);
+    c.set_tiles(Rect::new(0, 0, 300, 50), 25);
+    c.fill(Ink::White);
+    c.print_smooth(&f, "Smooth edges", 8, 8, 0, 255);
+    let mut greys: Vec<u8> = c.pixels().to_vec();
+    greys.sort_unstable();
+    greys.dedup();
+    assert!(greys.len() > 8, "{greys:?}");
+    assert!(
+        greys.iter().all(|g| g % 17 == 0),
+        "the panel's sixteen greys: {greys:?}"
+    );
+    assert!(greys.contains(&0) && greys.contains(&255));
+    // Where the crisp letters have ink the smooth ones are dark, and the other way round.
+    let mut crisp = Canvas::new(300, 50);
+    crisp.fill(Ink::White);
+    crisp.print(&f, "Smooth edges", 8, 8, 1, Ink::Black);
+    let apart = c
+        .pixels()
+        .iter()
+        .zip(crisp.pixels())
+        .filter(|(s, k)| (**s < 100) != (**k == 0))
+        .count();
+    let ink = crisp.pixels().iter().filter(|p| **p == 0).count();
+    assert!(apart * 6 < ink, "{apart} of {ink} dots apart");
+    // Again: nothing changes, nothing to send.
+    let mut tiles = Vec::new();
+    c.take_damage(&mut tiles);
+    c.print_smooth(&f, "Smooth edges", 8, 8, 0, 255);
+    assert!(!c.is_damaged());
+    // White on black, and off the edges of the canvas.
+    c.fill(Ink::Black);
+    c.print_smooth(&f, "Smooth edges", -20, 30, 255, 0);
+    assert!(c.pixels().contains(&255) && c.pixels().iter().all(|g| g % 17 == 0));
+}
