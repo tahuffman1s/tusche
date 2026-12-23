@@ -9,9 +9,9 @@
 //!   of any width.
 //! - **PSF** ([`Face::from_psf`]): the Linux console's fonts, versions 1 and 2, with or
 //!   without their table of characters.
-//! - **TrueType** ([`Face::from_ttf`]): outlines, cut to dots at half coverage. Fonts
-//!   drawn for print are thin at small sizes; a font made for screens, or a bold cut,
-//!   holds up better in black and white.
+//! - **TrueType** ([`Face::from_ttf`]): outlines, fitted to the dots (hinted) and cut to
+//!   black and white, with thin strokes kept whole; and, for text that stands still, the
+//!   same letters with smooth edges in greys.
 //!
 //! Draw with [`Canvas::print`](crate::Canvas::print). The built-in font of square dots is
 //! [`Font`](crate::Font), which has its own, simpler drawing.
@@ -32,6 +32,9 @@ pub struct Glyph {
     at: usize,
     /// Where its coverage is, for a face that has it.
     soft: Option<usize>,
+    /// How far the pen moves on in text with smooth edges, which is the letter as the
+    /// font draws it and not fitted to the dots.
+    pub smooth_advance: i32,
 }
 
 /// A font read from a file.
@@ -167,6 +170,15 @@ impl Face {
             * scale
     }
 
+    /// How wide a line of text with smooth edges is
+    /// ([`Canvas::print_smooth`](crate::Canvas::print_smooth)).
+    pub fn width_smooth(&self, s: &str) -> i32 {
+        s.chars()
+            .filter_map(|c| self.glyph(c))
+            .map(|g| g.smooth_advance)
+            .sum()
+    }
+
     /// A font in the Glyph Bitmap Distribution Format.
     pub fn from_bdf(text: &str) -> Result<Face, FontError> {
         fn nums<const N: usize>(rest: &str, what: &str) -> Result<[i32; N], FontError> {
@@ -236,6 +248,7 @@ impl Face {
                             advance: advance.unwrap_or(w + x),
                             at: 0,
                             soft: None,
+                            smooth_advance: advance.unwrap_or(w + x),
                         };
                         face.add(ch, g, &rows);
                     }
@@ -339,6 +352,7 @@ impl Face {
                 advance: w as i32,
                 at: 0,
                 soft: None,
+                smooth_advance: w as i32,
             };
             for (k, ch) in chars.iter().enumerate() {
                 if k == 0 {
@@ -354,7 +368,10 @@ impl Face {
     }
 
     /// A TrueType or OpenType font at `px` dots to the em, with the characters of
-    /// `ranges` (see [`LATIN`]). A dot is ink where the outline covers half of it or
+    /// `ranges` (see [`LATIN`]). The letters are fitted to the dots first (hinted), by
+    /// the font's own instructions or, where it has none, from its shapes: stems are
+    /// whole dots wide and stand on whole dots, so text is crisp in black and white.
+    /// Then a dot is ink where the outline covers half of it or
     /// more; a thin stroke, which that alone would break up or lose, is one dot wide all
     /// along, and a speck smaller than a dot (the dot of an i) is one dot.
     #[cfg(feature = "truetype")]
@@ -375,74 +392,355 @@ impl Face {
         ranges: &[std::ops::RangeInclusive<char>],
         cut: u8,
     ) -> Result<Face, FontError> {
+        Face::from_ttf_with(data, px, ranges, cut, true)
+    }
+
+    /// As [`from_ttf`](Self::from_ttf), without fitting the letters to the dots: their
+    /// shapes are the font's own, at the cost of stems of uneven weight and soft edges.
+    #[cfg(feature = "truetype")]
+    pub fn from_ttf_unfitted(
+        data: &[u8],
+        px: f32,
+        ranges: &[std::ops::RangeInclusive<char>],
+    ) -> Result<Face, FontError> {
+        Face::from_ttf_with(data, px, ranges, 128, false)
+    }
+
+    #[cfg(feature = "truetype")]
+    fn from_ttf_with(
+        data: &[u8],
+        px: f32,
+        ranges: &[std::ops::RangeInclusive<char>],
+        cut: u8,
+        fit: bool,
+    ) -> Result<Face, FontError> {
+        use skrifa::instance::{LocationRef, Size};
+        use skrifa::outline::{DrawSettings, Engine, HintingInstance, HintingOptions, Target};
+        use skrifa::{FontRef, MetadataProvider};
+
         if !(px.is_finite() && (2.0..=MOST as f32).contains(&px)) {
             return bad("a size that cannot be");
         }
-        let font = fontdue::Font::from_bytes(data, fontdue::FontSettings::default())
+        let font = FontRef::new(data)
+            .or_else(|_| FontRef::from_index(data, 0))
             .map_err(|e| FontError(e.to_string()))?;
-        let (ascent, descent) = match font.horizontal_line_metrics(px) {
-            Some(m) => (m.ascent.round() as i32, (-m.descent).round() as i32),
-            None => ((px * 0.8).round() as i32, (px * 0.2).round() as i32),
+        let (size, place) = (Size::new(px), LocationRef::default());
+        let outlines = font.outline_glyphs();
+        let charmap = font.charmap();
+        // Two ways of fitting the letters to the dots, for black and white: by the font's
+        // own instructions, and worked out from its shapes. Many fonts carry instructions
+        // that do little without smoothing, so the way that puts more of the letters'
+        // straight edges on the dots is taken; the font's own, when they are close.
+        let fitted = if fit {
+            let way = |engine: Engine| {
+                let f = HintingInstance::new(
+                    &outlines,
+                    size,
+                    place,
+                    HintingOptions {
+                        engine,
+                        target: Target::Mono,
+                    },
+                )
+                .ok()?;
+                let (mut on, mut all) = (0.0f32, 0.0f32);
+                for id in "HEFILTNMUhnmulidbpqtr1470"
+                    .chars()
+                    .filter_map(|c| charmap.map(c))
+                {
+                    let mut o = Outline::default();
+                    if outlines
+                        .get(id)
+                        .is_some_and(|g| g.draw(DrawSettings::hinted(&f, false), &mut o).is_ok())
+                    {
+                        let (a, b) = o.on_the_dots();
+                        on += a;
+                        all += b;
+                    }
+                }
+                let score = if all > 0.0 { on / all } else { 0.0 };
+                Some((f, score))
+            };
+            match (way(Engine::AutoFallback), way(Engine::Auto(None))) {
+                (Some(own), Some(shapes)) if shapes.1 > own.1 + 0.1 => Some(shapes.0),
+                (own, shapes) => own.or(shapes).map(|w| w.0),
+            }
+        } else {
+            None
         };
-        let mut face = Face::new(ascent, descent);
+        let metrics = font.metrics(size, place);
+        let widths = font.glyph_metrics(size, place);
+        let mut face = Face::new(
+            metrics.ascent.round() as i32,
+            (-metrics.descent).round() as i32,
+        );
         for ch in ranges.iter().flat_map(|r| r.clone()) {
-            if font.lookup_glyph_index(ch) == 0 {
+            let Some(id) = charmap.map(ch) else { continue };
+            let Some(glyph) = outlines.get(id) else {
+                continue;
+            };
+            // The letter as the font draws it (for greys), and fitted (for dots).
+            let mut plain = Outline::default();
+            if glyph
+                .draw(DrawSettings::unhinted(size, place), &mut plain)
+                .is_err()
+            {
                 continue;
             }
-            // The outline finer than the panel's dots, laid on their grid from the pen and
-            // the line, then cut to dots with its thin strokes kept (see `cut_fine`).
-            let (m, cover) = font.rasterize(ch, px * FINE as f32);
-            let fine = FINE as i32;
-            let (x0, down) = (
-                m.xmin.div_euclid(fine),
-                (-(m.ymin + m.height as i32)).div_euclid(fine),
-            );
-            let (left, above) = (
-                (m.xmin - x0 * fine) as usize,
-                (-(m.ymin + m.height as i32) - down * fine) as usize,
-            );
-            let (fw, fh) = (
-                (left + m.width).div_ceil(FINE) * FINE,
-                (above + m.height).div_ceil(FINE) * FINE,
-            );
-            let mut ink = vec![false; fw * fh];
-            for (i, c) in cover.iter().enumerate() {
-                ink[(above + i / m.width) * fw + left + i % m.width] = *c >= 128;
+            let mut snug = Outline::default();
+            let moved = fitted
+                .as_ref()
+                .and_then(|f| glyph.draw(DrawSettings::hinted(f, false), &mut snug).ok());
+            let advance = match &moved {
+                Some(m) => m.advance_width,
+                None => {
+                    snug = plain.clone();
+                    None
+                }
+            };
+            // How far the pen moves on: for the fitted letter, and for the letter as drawn.
+            let drawn_advance = widths.advance_width(id).unwrap_or(0.0).round() as i32;
+            let advance = advance.map_or(drawn_advance, |a| a.round() as i32);
+            // The dots both lie in, from the pen and the line.
+            let Some((x0, y0, x1, y1)) = snug.bounds(plain.bounds(None)) else {
+                let g = Glyph {
+                    w: 0,
+                    h: 0,
+                    left: 0,
+                    top: 0,
+                    advance,
+                    at: 0,
+                    soft: Some(face.cover.len()),
+                    smooth_advance: drawn_advance,
+                };
+                face.add(ch, g, &[]);
+                continue;
+            };
+            let (left, top) = (x0.floor(), y1.ceil());
+            let (w, h) = ((x1.ceil() - left) as usize, (top - y0.floor()) as usize);
+            if w == 0 || h == 0 || w > MOST || h > MOST {
+                continue;
             }
-            // The dots the outline covers by `cut` or more, on the same grid.
-            let (w, h) = (fw / FINE, fh / FINE);
-            let (plain, cover) = font.rasterize(ch, px);
-            let mut covered = vec![false; w * h];
-            let mut soft = vec![0u8; w * h];
-            for (i, c) in cover.iter().enumerate() {
-                let x = plain.xmin - x0 + (i % plain.width) as i32;
-                let y = -(plain.ymin + plain.height as i32) - down + (i / plain.width) as i32;
-                if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
-                    covered[y as usize * w + x as usize] = *c >= cut.max(1);
-                    soft[y as usize * w + x as usize] = *c;
+            // The dots an outline covers by `cut` or more; then, drawn finer, its thin
+            // strokes kept (see `cut_fine`).
+            let cut_to_dots = |o: &Outline| {
+                let covered: Vec<bool> = o
+                    .cover(1, left, top, w, h)
+                    .iter()
+                    .map(|c| *c >= cut.max(1))
+                    .collect();
+                let ink: Vec<bool> = o
+                    .cover(FINE, left, top, w, h)
+                    .iter()
+                    .map(|c| *c >= 128)
+                    .collect();
+                cut_fine(&ink, w * FINE, h * FINE, &covered)
+            };
+            let mut dots = cut_to_dots(&snug);
+            // The top of its dots above the line, and how many rows of them.
+            let (mut rise, mut tall) = (top as i32, h);
+            if moved.is_some() {
+                // Fitting can close what the letter keeps apart at this size. Where the
+                // dot of an i or an accent has come down onto the letter, it is lifted a
+                // row; where that does not part them, or an eye has closed (an e), the
+                // letter is as drawn.
+                let drawn = cut_to_dots(&plain);
+                let (ink, paper) = (parts(&drawn, w, true), parts(&drawn, w, false));
+                if parts(&dots, w, true) < ink {
+                    let lifted = (1..h).find_map(|row| {
+                        let mut d = dots[..row * w].to_vec();
+                        d.resize((row + 1) * w, false);
+                        d.extend_from_slice(&dots[row * w..]);
+                        (parts(&d, w, true) == ink).then_some(d)
+                    });
+                    if let Some(d) = lifted {
+                        (dots, rise, tall) = (d, rise + 1, h + 1);
+                    }
+                }
+                if parts(&dots, w, true) < ink || parts(&dots, w, false) < paper {
+                    (dots, rise, tall) = (drawn, top as i32, h);
                 }
             }
-            let dots = cut_fine(&ink, fw, fh, &covered);
             let n = w.div_ceil(8);
-            let mut rows = vec![0u8; n * h];
+            let mut rows = vec![0u8; n * tall];
             for (i, _) in dots.iter().enumerate().filter(|(_, d)| **d) {
                 rows[i / w * n + i % w / 8] |= 0x80 >> (i % w % 8);
             }
-            let advance = plain.advance_width.round() as i32;
             let g = Glyph {
                 w,
-                h,
-                left: x0,
-                top: -down,
+                h: tall,
+                left: left as i32,
+                top: rise,
                 advance,
                 at: 0,
                 soft: Some(face.cover.len()),
+                smooth_advance: drawn_advance,
             };
-            face.cover.extend_from_slice(&soft);
+            face.cover
+                .extend_from_slice(&plain.cover(1, left, rise as f32, w, tall));
             face.add(ch, g, &rows);
         }
         face.finish()
     }
+}
+
+/// A letter's outline, in dots from the pen and up from the line.
+#[cfg(feature = "truetype")]
+#[derive(Clone, Default)]
+struct Outline {
+    /// Each piece: its end, and the points that bend it on the way (none, one or two).
+    pieces: Vec<(Piece, [(f32, f32); 3])>,
+}
+
+#[cfg(feature = "truetype")]
+#[derive(Clone, Copy, PartialEq)]
+enum Piece {
+    Move,
+    Line,
+    Quad,
+    Cubic,
+}
+
+#[cfg(feature = "truetype")]
+impl skrifa::outline::OutlinePen for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.pieces.push((Piece::Move, [(x, y); 3]));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.pieces.push((Piece::Line, [(x, y); 3]));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.pieces.push((Piece::Quad, [(cx, cy), (x, y), (x, y)]));
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.pieces
+            .push((Piece::Cubic, [(cx0, cy0), (cx1, cy1), (x, y)]));
+    }
+    fn close(&mut self) {}
+}
+
+#[cfg(feature = "truetype")]
+impl Outline {
+    /// Around all its points and `with`: left, bottom, right, top.
+    fn bounds(&self, with: Option<(f32, f32, f32, f32)>) -> Option<(f32, f32, f32, f32)> {
+        self.pieces
+            .iter()
+            .filter(|p| p.0 != Piece::Move || self.pieces.len() > 1)
+            .flat_map(|p| p.1)
+            .fold(with, |b, (x, y)| {
+                Some(b.map_or((x, y, x, y), |(x0, y0, x1, y1)| {
+                    (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
+                }))
+            })
+    }
+
+    /// Of its straight edges that go up or across, how much lies on the lines between
+    /// dots, and how much there is: how well it is fitted to the dots.
+    fn on_the_dots(&self) -> (f32, f32) {
+        let (mut on, mut all, mut pen) = (0.0, 0.0, (0.0f32, 0.0f32));
+        for (piece, p) in &self.pieces {
+            let to = p[2];
+            if *piece == Piece::Line {
+                let (dx, dy) = ((to.0 - pen.0).abs(), (to.1 - pen.1).abs());
+                // Its place across, if it goes up; up, if it goes across.
+                let at = if dx < 0.02 && dy > 0.5 {
+                    Some((to.0, dy))
+                } else if dy < 0.02 && dx > 0.5 {
+                    Some((to.1, dx))
+                } else {
+                    None
+                };
+                if let Some((at, long)) = at {
+                    all += long;
+                    if (at - at.round()).abs() < 0.06 {
+                        on += long;
+                    }
+                }
+            }
+            pen = to;
+        }
+        (on, all)
+    }
+
+    /// How much of each dot it covers (0 to 255), for `w` by `h` dots from `left` and
+    /// down from `top`, each dot cut into `fine` by `fine`.
+    fn cover(&self, fine: usize, left: f32, top: f32, w: usize, h: usize) -> Vec<u8> {
+        use ab_glyph_rasterizer::{point, Rasterizer};
+        let k = fine as f32;
+        let at = |(x, y): (f32, f32)| point((x - left) * k, (top - y) * k);
+        let mut r = Rasterizer::new(w * fine, h * fine);
+        let (mut start, mut pen) = ((0.0, 0.0), (0.0, 0.0));
+        for (piece, p) in &self.pieces {
+            match piece {
+                Piece::Move => {
+                    // A shape left open is closed.
+                    if pen != start {
+                        r.draw_line(at(pen), at(start));
+                    }
+                    start = p[2];
+                }
+                Piece::Line => r.draw_line(at(pen), at(p[2])),
+                Piece::Quad => r.draw_quad(at(pen), at(p[0]), at(p[2])),
+                Piece::Cubic => r.draw_cubic(at(pen), at(p[0]), at(p[1]), at(p[2])),
+            }
+            pen = p[2];
+        }
+        if pen != start {
+            r.draw_line(at(pen), at(start));
+        }
+        let mut out = vec![0u8; w * fine * h * fine];
+        r.for_each_pixel(|i, a| out[i] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        out
+    }
+}
+
+/// How many pieces a letter's ink is in (dots that touch, at a side or a corner, are one
+/// piece), or its paper (the outside and each eye; dots that touch at a side).
+#[cfg(any(test, feature = "truetype"))]
+fn parts(dots: &[bool], w: usize, ink: bool) -> usize {
+    // With a rim of paper round it, so that the outside is one piece.
+    let (pw, ph) = (w + 2, dots.len() / w.max(1) + 2);
+    let mut grid = vec![!ink; pw * ph];
+    for (i, d) in dots.iter().enumerate() {
+        grid[(i / w + 1) * pw + i % w + 1] = *d == ink;
+    }
+    let (mut count, mut stack) = (0, Vec::new());
+    for start in 0..grid.len() {
+        if !grid[start] {
+            continue;
+        }
+        count += 1;
+        grid[start] = false;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            let (x, y) = ((i % pw) as isize, (i / pw) as isize);
+            for (dx, dy) in [
+                (-1, 0),
+                (1, 0),
+                (0, -1),
+                (0, 1),
+                (-1, -1),
+                (1, -1),
+                (-1, 1),
+                (1, 1),
+            ] {
+                let (nx, ny) = (x + dx, y + dy);
+                if (dx != 0 && dy != 0 && !ink)
+                    || nx < 0
+                    || ny < 0
+                    || nx >= pw as isize
+                    || ny >= ph as isize
+                {
+                    continue;
+                }
+                let j = ny as usize * pw + nx as usize;
+                if std::mem::take(&mut grid[j]) {
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    count
 }
 
 /// A TrueType outline is drawn this many times finer than the panel's dots before it is
@@ -693,7 +991,7 @@ impl crate::Canvas {
                     }
                 }
             }
-            pen += g.advance;
+            pen += g.smooth_advance;
         }
     }
 
@@ -1022,6 +1320,26 @@ ENDFONT
             cut(8, 4, bar),
             ["........", ".######.", ".######.", "........"]
         );
+    }
+
+    #[test]
+    fn the_pieces_of_a_letter_are_counted() {
+        let grid = |rows: &[&str]| {
+            rows.concat()
+                .bytes()
+                .map(|b| b == b'#')
+                .collect::<Vec<bool>>()
+        };
+        // An i: a dot and a stem. An o: one piece of ink, the outside and an eye.
+        let i = grid(&["#", ".", "#", "#"]);
+        assert_eq!((parts(&i, 1, true), parts(&i, 1, false)), (2, 1));
+        let o = grid(&[".##.", "#..#", "#..#", ".##."]);
+        assert_eq!((parts(&o, 4, true), parts(&o, 4, false)), (1, 2));
+        // Ink joins at a corner; paper does not.
+        let x = grid(&["#.", ".#"]);
+        assert_eq!((parts(&x, 2, true), parts(&x, 2, false)), (1, 1));
+        let b = grid(&["###", "#.#", "###", "#.#", "###"]);
+        assert_eq!((parts(&b, 3, true), parts(&b, 3, false)), (1, 3));
     }
 
     #[test]

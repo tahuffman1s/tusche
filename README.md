@@ -8,8 +8,8 @@ program that draws moving pictures and such a panel. It treats every dot that tu
 cost.
 
 It knows no device: buffers are plain bytes (0 black to 255 white), time is passed in, and
-the panel is a trait. The crate has no dependencies (two optional ones: `embedded-graphics-core` for the feature
-`embedded-graphics`, `fontdue` for the feature `truetype`).
+the panel is a trait. The crate has no dependencies (optional ones only: `embedded-graphics-core` for the feature
+`embedded-graphics`, `skrifa` and `ab_glyph_rasterizer` for the feature `truetype`).
 
 ## Parts
 
@@ -20,7 +20,7 @@ the panel is a trait. The crate has no dependencies (two optional ones: `embedde
 | `surface` | A picture kept between looks: which tiles changed, and whether a dot really turned. A grey that hardly moved keeps its dots. |
 | `canvas` | A screen to draw on: rectangles, stepped boxes, lines, discs, rings, triangles, polygons, sprites and text, in black, white, a grey of dots or a plain grey. Every shape is clipped and notes the tiles in which a dot really changed, so drawing the same thing again sends nothing. |
 | `font`, `text` | Letters in square dots: a built-in font, fonts of your own bitmaps, widths and line breaking. |
-| `face` | Fonts read from files: BDF, PSF (versions 1 and 2) and, with the feature `truetype`, TrueType and OpenType turned into bitmaps at a size. Letters of any width, each with its own place on the line. |
+| `face` | Fonts read from files: BDF, PSF (versions 1 and 2) and, with the feature `truetype`, TrueType and OpenType fitted to the dots and turned into bitmaps at a size, with a smooth version in greys. Letters of any width, each with its own place on the line. |
 | `eg` | With the feature `embedded-graphics`: the canvas as a draw target of that crate, for its shapes, fonts and pictures. |
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
@@ -33,10 +33,17 @@ the panel is a trait. The crate has no dependencies (two optional ones: `embedde
 ![The built-in font and fonts read from BDF, PSF and TrueType files](docs/fonts.png)
 
 `cargo run --all-features --example fonts -- fonts.pgm a.bdf b.psf c.ttf:22` draws a line in
-each font given. Outlines are cut to black and white dots, without smoothing; a stroke
-thinner than a dot is kept one dot wide all along, so a thin font (the last two lines)
-stays whole at small sizes. `Canvas::print_smooth` draws the same face with smooth edges
-in the panel's sixteen greys, for text that stands still.
+each font given. For a TrueType font, the second line is the same face with smooth edges
+in the panel's sixteen greys (`Canvas::print_smooth`), for text that stands still.
+
+![Letters as drawn, and fitted to the dots](docs/hinting.png)
+
+TrueType letters are fitted to the dots (hinted) before they are cut to black and white:
+stems are whole dots wide and stand on whole dots. The font's own instructions are used
+where they do the work, and the fitting is worked out from the letters' shapes where they
+do not. A stroke thinner than a dot is kept one dot wide all along, and the dot of an i
+stays apart from its stem. `cargo run --features truetype --example hinting -- out.pgm
+font.ttf:13` draws a font both ways (above, at twice its size).
 
 ## A sketch
 

@@ -101,10 +101,16 @@ fn text_in_greys_has_smooth_edges_and_is_the_same_drawn_twice() {
         "the panel's sixteen greys: {greys:?}"
     );
     assert!(greys.contains(&0) && greys.contains(&255));
-    // Where the crisp letters have ink the smooth ones are dark, and the other way round.
+    // Smooth letters are the font's own shapes: where the letters cut to dots without
+    // fitting have ink the smooth ones are dark, and the other way round.
+    let plain = Face::from_ttf_unfitted(FONT, 24.0, &LATIN).unwrap();
+    assert_eq!(
+        plain.width("Smooth edges", 1),
+        f.width_smooth("Smooth edges")
+    );
     let mut crisp = Canvas::new(300, 50);
     crisp.fill(Ink::White);
-    crisp.print(&f, "Smooth edges", 8, 8, 1, Ink::Black);
+    crisp.print(&plain, "Smooth edges", 8, 8, 1, Ink::Black);
     let apart = c
         .pixels()
         .iter()
@@ -122,4 +128,76 @@ fn text_in_greys_has_smooth_edges_and_is_the_same_drawn_twice() {
     c.fill(Ink::Black);
     c.print_smooth(&f, "Smooth edges", -20, 30, 255, 0);
     assert!(c.pixels().contains(&255) && c.pixels().iter().all(|g| g % 17 == 0));
+}
+
+/// How many of a stem's rows are not as wide as most of them: an "l" at each of several
+/// sizes, as rows of ink.
+fn ragged(f: &Face) -> usize {
+    let mut c = Canvas::new(40, 60);
+    c.fill(Ink::White);
+    c.print(f, "l", 10, 4, 1, Ink::Black);
+    let rows: Vec<usize> = (0..60)
+        .map(|y| (0..40).filter(|x| c.pixels()[y * 40 + x] == 0).count())
+        .filter(|n| *n > 0)
+        .collect();
+    let most = (1..=4)
+        .max_by_key(|w| rows.iter().filter(|r| *r == w).count())
+        .unwrap();
+    // The ends of the stem may be cut or rounded; the rest must be alike.
+    rows[1..rows.len() - 1]
+        .iter()
+        .filter(|r| **r != most)
+        .count()
+}
+
+#[test]
+fn fitted_letters_have_even_stems_and_keep_their_parts() {
+    let mut uneven = (0, 0);
+    for px in [11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 21.0] {
+        let fitted = Face::from_ttf(FONT, px, &LATIN).unwrap();
+        let plain = Face::from_ttf_unfitted(FONT, px, &LATIN).unwrap();
+        assert_eq!(ragged(&fitted), 0, "a stem of uneven width at {px}");
+        uneven.0 += ragged(&plain);
+        // Every stem of a word as wide as every other.
+        let widths = |f: &Face| {
+            let mut c = Canvas::new(200, 40);
+            c.fill(Ink::White);
+            c.print(f, "llhkbdll", 4, 4, 1, Ink::Black);
+            // A row through the stems, above the bowls and arches of the small letters.
+            let y = 4 + f.ascent() as usize / 4 + 1;
+            let row: Vec<bool> = (0..200).map(|x| c.pixels()[y * 200 + x] == 0).collect();
+            let mut runs: Vec<usize> = row
+                .split(|b| !*b)
+                .map(|r| r.len())
+                .filter(|n| *n > 0)
+                .collect();
+            runs.sort_unstable();
+            runs.dedup();
+            runs
+        };
+        assert_eq!(
+            widths(&fitted).len(),
+            1,
+            "stems of {:?} dots at {px}",
+            widths(&fitted)
+        );
+        uneven.1 += widths(&plain).len() - 1;
+        // The dot of an i stays apart from its stem, at every size.
+        let mut c = Canvas::new(20, 40);
+        c.fill(Ink::White);
+        c.print(&fitted, "i", 6, 4, 1, Ink::Black);
+        let rows: Vec<bool> = (0..40)
+            .map(|y| (0..20).any(|x| c.pixels()[y * 20 + x] == 0))
+            .collect();
+        let first = rows.iter().position(|r| *r).unwrap();
+        let gap = rows[first..].iter().position(|r| !*r).unwrap() + first;
+        assert!(
+            rows[gap..].iter().any(|r| *r),
+            "the dot of the i is gone at {px}"
+        );
+    }
+    assert!(
+        uneven.0 + uneven.1 > 0,
+        "without fitting, stems are uneven at some size: {uneven:?}"
+    );
 }
