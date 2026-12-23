@@ -105,6 +105,104 @@ impl Pattern {
         Pattern::counted(3, 3, &[6, 2, 7, 3, 0, 4, 8, 5, 1])
     }
 
+    /// A pattern of `size` by `size` dots without the ordered pattern's grid: blue
+    /// noise, made by void and cluster (Ulichney). Each next dot goes where the dots so
+    /// far are thinnest, so every grey is spread evenly and none has a texture of rows
+    /// and columns. It is fixed to the screen like any pattern, and the same every time
+    /// for a `seed`. Sizes of 16 to 64 suit; the pattern is made when asked for (a
+    /// 64 by 64 one takes some milliseconds).
+    pub fn blue(size: usize, seed: u64) -> Pattern {
+        let n = size * size;
+        assert!(
+            (4..=128).contains(&size),
+            "a blue pattern is 4 to 128 dots a side"
+        );
+        // How much a dot weighs on another, by how far apart they are, round the edges.
+        let reach = |d: usize| {
+            let d = d.min(size - d) as f32;
+            (-d * d / (2.0 * 1.5 * 1.5)).exp()
+        };
+        let weigh: Vec<f32> = (0..n).map(|i| reach(i % size) * reach(i / size)).collect();
+        // What each place feels of the dots that are set.
+        let mut felt = vec![0.0f32; n];
+        let mut set = vec![false; n];
+        fn put(
+            felt: &mut [f32],
+            set: &mut [bool],
+            weigh: &[f32],
+            size: usize,
+            at: usize,
+            on: bool,
+        ) {
+            set[at] = on;
+            let (ax, ay) = (at % size, at / size);
+            for (i, f) in felt.iter_mut().enumerate() {
+                let w = weigh[(i / size + size - ay) % size * size + (i % size + size - ax) % size];
+                *f += if on { w } else { -w };
+            }
+        }
+        // The set dot in the tightest cluster, or the unset place in the largest void.
+        let pick = |felt: &[f32], set: &[bool], cluster: bool| {
+            let mut best: Option<usize> = None;
+            for i in (0..felt.len()).filter(|i| set[*i] == cluster) {
+                if best.is_none_or(|b| {
+                    if cluster {
+                        felt[i] > felt[b]
+                    } else {
+                        felt[i] < felt[b]
+                    }
+                }) {
+                    best = Some(i);
+                }
+            }
+            best.unwrap()
+        };
+        // A tenth of the dots, anywhere; then moved apart until they are evenly spread.
+        let mut state = seed | 1;
+        let mut first = 0;
+        while first < (n / 10).max(1) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let at = (state % n as u64) as usize;
+            if !set[at] {
+                put(&mut felt, &mut set, &weigh, size, at, true);
+                first += 1;
+            }
+        }
+        loop {
+            let tight = pick(&felt, &set, true);
+            put(&mut felt, &mut set, &weigh, size, tight, false);
+            let void = pick(&felt, &set, false);
+            put(&mut felt, &mut set, &weigh, size, void, true);
+            if void == tight {
+                break;
+            }
+        }
+        // Their order: the first dots, taken away from the tightest cluster on; then
+        // the rest, put into the largest void on.
+        let mut rank = vec![0u32; n];
+        let (start_felt, start_set) = (felt.clone(), set.clone());
+        for k in (0..first).rev() {
+            let at = pick(&felt, &set, true);
+            put(&mut felt, &mut set, &weigh, size, at, false);
+            rank[at] = k as u32;
+        }
+        (felt, set) = (start_felt, start_set);
+        for k in first..n {
+            let at = pick(&felt, &set, false);
+            put(&mut felt, &mut set, &weigh, size, at, true);
+            rank[at] = k as u32;
+        }
+        // The dot of rank r is black for the greys darker than (n - r - 1/2) of n: the
+        // first dots are the last to go as a grey lightens.
+        let t: Vec<u16> = rank
+            .iter()
+            .map(|r| ((2 * (n as u32 - r) - 1) * 128 / n as u32) as u16)
+            .collect();
+        Pattern::from_thresholds(size, size, &t)
+    }
+
     pub fn width(&self) -> usize {
         self.w
     }
@@ -179,6 +277,45 @@ mod tests {
             (p.blacks(0), p.blacks(128), p.blacks(64), p.blacks(255)),
             (16, 8, 12, 0)
         );
+    }
+
+    #[test]
+    fn a_blue_pattern_spreads_every_grey_evenly_without_a_grid() {
+        let p = Pattern::blue(32, 7);
+        assert_eq!(p, Pattern::blue(32, 7), "the same every time");
+        assert_ne!(p, Pattern::blue(32, 8));
+        // A grey has its share of black dots.
+        for g in [0u8, 32, 64, 128, 192, 224, 255] {
+            let want = (255 - g as usize) * 1024 / 255;
+            assert!(
+                p.blacks(g).abs_diff(want) <= 6,
+                "grey {g}: {} of {want}",
+                p.blacks(g)
+            );
+        }
+        assert!(p.greys() > 250);
+        // Evenly: at a light grey no two black dots touch, round the edges too; at a
+        // dark one no two white dots.
+        for (g, ink) in [(224u8, true), (32, false)] {
+            for y in 0..32 {
+                for x in 0..32 {
+                    if p.black(g, x, y) == ink {
+                        let near = (0..9)
+                            .filter(|k| {
+                                *k != 4 && p.black(g, x + 31 + k % 3, y + 31 + k / 3) == ink
+                            })
+                            .count();
+                        assert_eq!(near, 0, "grey {g}: dots touch at {x},{y}");
+                    }
+                }
+            }
+        }
+        // No grid: the ordered pattern's half grey is the same in every row but one
+        // step; a blue pattern's rows are all different.
+        let rows: std::collections::HashSet<Vec<bool>> = (0..32)
+            .map(|y| (0..32).map(|x| p.black(128, x, y)).collect())
+            .collect();
+        assert!(rows.len() > 28, "{} different rows", rows.len());
     }
 
     #[test]
