@@ -33,8 +33,9 @@ the panel is a trait. The crate has no dependencies (two optional ones: `embedde
 ![The built-in font and fonts read from BDF, PSF and TrueType files](docs/fonts.png)
 
 `cargo run --all-features --example fonts -- fonts.pgm a.bdf b.psf c.ttf:22` draws a line in
-each font given. Outlines are cut to black and white dots, without smoothing: a font drawn
-thin (the last two lines) falls apart at small sizes, where a regular or bold cut holds.
+each font given. Outlines are cut to black and white dots, without smoothing; a stroke
+thinner than a dot is kept one dot wide all along, so a thin font (the last two lines)
+stays whole at small sizes.
 
 ## A sketch
 

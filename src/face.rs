@@ -333,7 +333,8 @@ impl Face {
 
     /// A TrueType or OpenType font at `px` dots to the em, with the characters of
     /// `ranges` (see [`LATIN`]). A dot is ink where the outline covers half of it or
-    /// more.
+    /// more; a thin stroke, which that alone would break up or lose, is one dot wide all
+    /// along, and a speck smaller than a dot (the dot of an i) is one dot.
     #[cfg(feature = "truetype")]
     pub fn from_ttf(
         data: &[u8],
@@ -344,7 +345,7 @@ impl Face {
     }
 
     /// As [`from_ttf`](Self::from_ttf), with the coverage (1 to 255) from which a dot is
-    /// ink: lower makes thin strokes hold and the letters heavier.
+    /// ink: lower makes the letters heavier. (Thin strokes hold at any.)
     #[cfg(feature = "truetype")]
     pub fn from_ttf_cut(
         data: &[u8],
@@ -366,27 +367,222 @@ impl Face {
             if font.lookup_glyph_index(ch) == 0 {
                 continue;
             }
-            let (m, cover) = font.rasterize(ch, px);
-            let n = m.width.div_ceil(8);
-            let mut rows = vec![0u8; n * m.height];
+            // The outline finer than the panel's dots, laid on their grid from the pen and
+            // the line, then cut to dots with its thin strokes kept (see `cut_fine`).
+            let (m, cover) = font.rasterize(ch, px * FINE as f32);
+            let fine = FINE as i32;
+            let (x0, down) = (
+                m.xmin.div_euclid(fine),
+                (-(m.ymin + m.height as i32)).div_euclid(fine),
+            );
+            let (left, above) = (
+                (m.xmin - x0 * fine) as usize,
+                (-(m.ymin + m.height as i32) - down * fine) as usize,
+            );
+            let (fw, fh) = (
+                (left + m.width).div_ceil(FINE) * FINE,
+                (above + m.height).div_ceil(FINE) * FINE,
+            );
+            let mut ink = vec![false; fw * fh];
             for (i, c) in cover.iter().enumerate() {
-                if *c >= cut.max(1) {
-                    let (x, y) = (i % m.width, i / m.width);
-                    rows[y * n + x / 8] |= 0x80 >> (x % 8);
+                ink[(above + i / m.width) * fw + left + i % m.width] = *c >= 128;
+            }
+            // The dots the outline covers by `cut` or more, on the same grid.
+            let (w, h) = (fw / FINE, fh / FINE);
+            let (plain, cover) = font.rasterize(ch, px);
+            let mut covered = vec![false; w * h];
+            for (i, c) in cover.iter().enumerate() {
+                let x = plain.xmin - x0 + (i % plain.width) as i32;
+                let y = -(plain.ymin + plain.height as i32) - down + (i / plain.width) as i32;
+                if *c >= cut.max(1) && x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                    covered[y as usize * w + x as usize] = true;
                 }
             }
+            let dots = cut_fine(&ink, fw, fh, &covered);
+            let n = w.div_ceil(8);
+            let mut rows = vec![0u8; n * h];
+            for (i, _) in dots.iter().enumerate().filter(|(_, d)| **d) {
+                rows[i / w * n + i % w / 8] |= 0x80 >> (i % w % 8);
+            }
+            let advance = plain.advance_width.round() as i32;
             let g = Glyph {
-                w: m.width,
-                h: m.height,
-                left: m.xmin,
-                top: m.ymin + m.height as i32,
-                advance: m.advance_width.round() as i32,
+                w,
+                h,
+                left: x0,
+                top: -down,
+                advance,
                 at: 0,
             };
             face.add(ch, g, &rows);
         }
         face.finish()
     }
+}
+
+/// A TrueType outline is drawn this many times finer than the panel's dots before it is
+/// cut to them.
+#[cfg(any(test, feature = "truetype"))]
+const FINE: usize = 4;
+
+/// Which dots of a letter are ink, from the dots it covers by half (`covered`) and the
+/// letter drawn [`FINE`] times finer than the panel's dots (`fw` by `fh`, whole dots).
+///
+/// Cutting at half coverage alone loses strokes thinner than a dot: one that lies across
+/// two columns covers neither by half, and a thin font comes out as scattered specks. So:
+///
+/// - a dot the letter covers by half is ink, as ever;
+/// - and what of the letter is thin (where a square a dot and a half wide does not fit
+///   in it) is also ink in the dot that holds the most of it, across the stroke: a thin
+///   stroke is at least one dot wide, and never broken along its length;
+/// - a speck smaller than a dot, with nothing near it (the dot of an i), is one dot.
+///
+/// The tip of a stroke and the rim of a round shape are thin too, but go through
+/// nowhere: they are left to their coverage, so a font of thick strokes comes out as its
+/// coverage alone has it.
+#[cfg(any(test, feature = "truetype"))]
+fn cut_fine(ink: &[bool], fw: usize, fh: usize, covered: &[bool]) -> Vec<bool> {
+    const SIDE: usize = FINE * 3 / 2;
+    // Where the square fits (its top left corner), then all that such squares cover.
+    let pass = |from: &[bool], all: bool, across: bool| -> Vec<bool> {
+        let mut to = vec![false; fw * fh];
+        for y in 0..fh {
+            for x in 0..fw {
+                let at = |k: usize| {
+                    // Shrinking looks ahead, growing back; outside the letter is nothing.
+                    let (x, y) = match (across, all) {
+                        (true, true) => (x + k, y),
+                        (true, false) => (x.wrapping_sub(k), y),
+                        (false, true) => (x, y + k),
+                        (false, false) => (x, y.wrapping_sub(k)),
+                    };
+                    x < fw && y < fh && from[y * fw + x]
+                };
+                to[y * fw + x] = if all {
+                    (0..SIDE).all(at)
+                } else {
+                    (0..SIDE).any(at)
+                };
+            }
+        }
+        to
+    };
+    let fits = pass(&pass(ink, true, true), true, false);
+    let thick = pass(&pass(&fits, false, true), false, false);
+
+    // Which way a thin stroke goes: through each fine dot of it, how far what is thin
+    // runs across and how far down. A stroke that goes down is long down and short across.
+    let ink: Vec<bool> = ink.iter().zip(&thick).map(|(i, t)| *i && !*t).collect();
+    let (mut across, mut down) = (vec![0u32; fw * fh], vec![0u32; fw * fh]);
+    for y in 0..fh {
+        for x in 0..fw {
+            if ink[y * fw + x] {
+                across[y * fw + x] = 1 + if x > 0 { across[y * fw + x - 1] } else { 0 };
+                down[y * fw + x] = 1 + if y > 0 { down[(y - 1) * fw + x] } else { 0 };
+            }
+        }
+    }
+    for y in (0..fh).rev() {
+        for x in (0..fw).rev() {
+            if x + 1 < fw && ink[y * fw + x] && ink[y * fw + x + 1] {
+                across[y * fw + x] = across[y * fw + x + 1];
+            }
+            if y + 1 < fh && ink[y * fw + x] && ink[(y + 1) * fw + x] {
+                down[y * fw + x] = down[(y + 1) * fw + x];
+            }
+        }
+    }
+
+    let (w, h) = (fw / FINE, fh / FINE);
+    // For each dot: how much of it is thick, how much thin, and whether the thin in it
+    // is of a stroke that goes down (to be thinned across).
+    let (mut much, mut thin, mut leans) = (vec![0u32; w * h], vec![0u32; w * h], vec![0i32; w * h]);
+    // Which of a dot's fine columns and rows have thin in them.
+    let (mut cols, mut rows) = (vec![0u32; w * h], vec![0u32; w * h]);
+    for y in 0..h {
+        for x in 0..w {
+            let mut lean = 0i32;
+            for j in 0..FINE {
+                for i in 0..FINE {
+                    let at = (y * FINE + j) * fw + x * FINE + i;
+                    if thick[at] {
+                        much[y * w + x] += 1;
+                    }
+                    if ink[at] {
+                        thin[y * w + x] += 1;
+                        lean += (down[at] >= across[at]) as i32 * 2 - 1;
+                        cols[y * w + x] |= 1 << i;
+                        rows[y * w + x] |= 1 << j;
+                    }
+                }
+            }
+            leans[y * w + x] = lean;
+        }
+    }
+    // Dot `dx, dy` from dot `i`: the thin in it, whether coverage has it, and which of
+    // its fine columns and rows have thin in them.
+    let at = |i: usize, dx: isize, dy: isize| {
+        let (x, y) = (
+            (i % w).wrapping_add_signed(dx),
+            (i / w).wrapping_add_signed(dy),
+        );
+        if x < w && y < h {
+            let j = y * w + x;
+            (thin[j], covered[j], cols[j], rows[j])
+        } else {
+            (0, false, 0, 0)
+        }
+    };
+    let full = (1u32 << FINE) - 1;
+    // Whether dot `i` is where a stroke going `down` (or across) is to be ink.
+    let most = |i: usize, down: bool| {
+        let (before, after) = if down {
+            (at(i, -1, 0), at(i, 1, 0))
+        } else {
+            (at(i, 0, -1), at(i, 0, 1))
+        };
+        // The stroke goes right through here (this dot and those it lies across): not
+        // the tip of a stroke, nor the rim a round shape leaves.
+        let through = if down {
+            rows[i] | before.3 | after.3
+        } else {
+            cols[i] | before.2 | after.2
+        };
+        // It has the most of the stroke (of two alike, the first), and coverage has not
+        // put the stroke in the dot beside it already.
+        through == full && thin[i] > before.0 && thin[i] >= after.0 && !before.1 && !after.1
+    };
+    // Whether dot `i` is where a speck (the dot of an i, a full stop) is to be ink: what
+    // is thin here goes through nowhere, coverage has nothing near, and of the dots the
+    // speck lies in this one has the most (of those alike, the first).
+    let speck = |i: usize| {
+        let around = |dx: isize, dy: isize| at(i, dx, dy);
+        let across = rows[i] | around(-1, 0).3 | around(1, 0).3;
+        let down = cols[i] | around(0, -1).2 | around(0, 1).2;
+        across != full
+            && down != full
+            && (-1..=1).all(|dy| {
+                (-1..=1).all(|dx| {
+                    let (t, has, ..) = around(dx, dy);
+                    (dx, dy) == (0, 0)
+                        || (!has && (t < thin[i] || (t == thin[i] && (dy, dx) > (0, 0))))
+                })
+            })
+    };
+    (0..w * h)
+        .map(|i| {
+            if covered[i] {
+                return true;
+            }
+            if thin[i] > 0 && much[i] == 0 && speck(i) {
+                return true;
+            }
+            // Enough thin to be a stroke, and not the sliver a round thick shape leaves.
+            if thin[i] < 2 || thin[i] * 2 < much[i] {
+                return false;
+            }
+            most(i, leans[i] >= 0)
+        })
+        .collect()
 }
 
 /// The characters of western European languages: ASCII, Latin-1, and the quotes, dashes,
@@ -655,6 +851,123 @@ ENDFONT
             "shorter than it says"
         );
         assert!(Face::from_psf(&[0x36, 0x04, 0, 0]).is_err());
+    }
+
+    /// A letter drawn fine from a rule for each of its fine dots, cut to dots, as rows of
+    /// `#` and `.`.
+    fn cut(w: usize, h: usize, ink: impl Fn(i32, i32) -> bool) -> Vec<String> {
+        let (fw, fh) = (w * FINE, h * FINE);
+        let fine: Vec<bool> = (0..fw * fh)
+            .map(|i| ink((i % fw) as i32, (i / fw) as i32))
+            .collect();
+        let covered: Vec<bool> = (0..w * h)
+            .map(|i| {
+                (0..FINE * FINE)
+                    .filter(|k| fine[(i / w * FINE + k / FINE) * fw + i % w * FINE + k % FINE])
+                    .count()
+                    * 2
+                    >= FINE * FINE
+            })
+            .collect();
+        let dots = cut_fine(&fine, fw, fh, &covered);
+        dots.chunks(w)
+            .map(|r| r.iter().map(|d| if *d { '#' } else { '.' }).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_thin_stroke_is_one_dot_wide_and_never_broken() {
+        // Half a dot wide, right across two columns: half coverage alone has neither.
+        assert_eq!(
+            cut(4, 3, |x, _| (7..9).contains(&x)),
+            [".#..", ".#..", ".#.."]
+        );
+        // The same lying down.
+        assert_eq!(
+            cut(3, 4, |_, y| (7..9).contains(&y)),
+            ["...", "###", "...", "..."]
+        );
+        // A quarter of a dot wide, in one column.
+        assert_eq!(cut(3, 2, |x, _| x == 5), [".#.", ".#."]);
+        // Leaning: a dot in every row, each touching the next.
+        for lean in [1, 2, 3] {
+            let rows = cut(16, 8, |x, y| (0..2).contains(&(x - 3 - y * lean / 2)));
+            let at: Vec<i32> = rows
+                .iter()
+                .map(|r| {
+                    r.find('#')
+                        .unwrap_or_else(|| panic!("a broken stroke: {rows:#?}"))
+                        as i32
+                })
+                .collect();
+            assert!(
+                rows.iter().all(|r| r.matches('#').count() <= 2),
+                "{rows:#?}"
+            );
+            assert!(at.windows(2).all(|p| (p[1] - p[0]).abs() <= 2), "{rows:#?}");
+        }
+        // A ring half a dot thick is closed all round.
+        let ring = cut(12, 12, |x, y| {
+            let d = (((x - 24) * (x - 24) + (y - 24) * (y - 24)) as f32).sqrt();
+            (17.0..19.0).contains(&d)
+        });
+        let ink: Vec<(i32, i32)> = (0..144)
+            .filter(|i| ring[i / 12].as_bytes()[i % 12] == b'#')
+            .map(|i| ((i % 12) as i32, (i / 12) as i32))
+            .collect();
+        assert!(ink.len() >= 24, "{ring:#?}");
+        for (x, y) in &ink {
+            let near = ink
+                .iter()
+                .filter(|(a, b)| (a - x).abs() <= 1 && (b - y).abs() <= 1)
+                .count();
+            assert!(near >= 3, "an end at {x},{y}: {ring:#?}");
+        }
+    }
+
+    #[test]
+    fn a_speck_is_one_dot_and_a_tip_is_left_to_its_coverage() {
+        // Half a dot square, on the corner of four dots: a quarter of it in each.
+        assert_eq!(
+            cut(4, 4, |x, y| (7..9).contains(&x) && (7..9).contains(&y)),
+            ["....", ".#..", "....", "...."]
+        );
+        // In one dot, and too small to cover half of it.
+        assert_eq!(
+            cut(3, 3, |x, y| (5..7).contains(&x) && (5..7).contains(&y)),
+            ["...", ".#.", "..."]
+        );
+        // A thick bar with a thin tip under it and a thin rim over it: the bar alone.
+        let bar = |x: i32, y: i32| (4..28).contains(&x) && (5..12).contains(&y);
+        let more = |x: i32, y: i32| {
+            bar(x, y)
+                || ((14..16).contains(&x) && (12..14).contains(&y))
+                || ((8..24).contains(&x) && y == 4)
+        };
+        assert_eq!(cut(8, 4, more), cut(8, 4, bar));
+        assert_eq!(
+            cut(8, 4, bar),
+            ["........", ".######.", ".######.", "........"]
+        );
+    }
+
+    #[test]
+    fn what_is_thick_is_cut_at_half_coverage_as_before() {
+        // Two dots wide, a quarter of a dot off the grid.
+        assert_eq!(cut(5, 2, |x, _| (5..13).contains(&x)), [".##..", ".##.."]);
+        // A disc: the dots it covers by half, with no specks around it.
+        let disc = cut(10, 10, |x, y| {
+            (x - 20) * (x - 20) + (y - 20) * (y - 20) <= 15 * 15
+        });
+        for (j, row) in disc.iter().enumerate() {
+            for (i, d) in row.bytes().enumerate() {
+                let covered = (0..16).filter(|k| {
+                    let (x, y) = ((i * 4 + k % 4) as i32, (j * 4 + k / 4) as i32);
+                    (x - 20) * (x - 20) + (y - 20) * (y - 20) <= 15 * 15
+                });
+                assert_eq!(d == b'#', covered.count() >= 8, "at {i},{j}: {disc:#?}");
+            }
+        }
     }
 
     #[test]
