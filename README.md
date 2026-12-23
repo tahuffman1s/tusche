@@ -11,11 +11,16 @@ It knows no device: buffers are plain bytes (0 black to 255 white), time is pass
 the panel is a trait. The crate has no dependencies (optional ones only: `embedded-graphics-core` for the feature
 `embedded-graphics`, `skrifa` and `ab_glyph_rasterizer` for the feature `truetype`).
 
+![A short film of Tusche on its simulated panel](docs/showcase.gif)
+
+The film is drawn by `examples/showcase.rs` on the simulated panel (`sim`): dots on their
+way and the quick mode's shadows are part of the picture.
+
 ## Parts
 
 | Module | What it does |
 |---|---|
-| `pattern` | Greys as black and white dots through a pattern fixed to the screen, so what stands still is the same dots in every picture. Built in: the 4×4 ordered pattern (17 greys), a 5×5 spread pattern (26) and a 3×3 centred one (10); any grid of thresholds can be given. |
+| `pattern` | Greys as black and white dots through a pattern fixed to the screen, so what stands still is the same dots in every picture. Built in: the 4×4 ordered pattern (17 greys), a 5×5 spread pattern (26), a 3×3 centred one (10) and blue noise of any size; any grid of thresholds can be given. |
 | `paint` | A picture of greys scaled onto panel dots through a pattern, at whole or fractional scales, in whole or in parts. |
 | `surface` | A picture kept between looks: which tiles changed, and whether a dot really turned. A grey that hardly moved keeps its dots. |
 | `canvas` | A screen to draw on: rectangles, stepped boxes, lines, discs, rings, triangles, polygons, sprites and text, in black, white, a grey of dots or a plain grey. Every shape is clipped and notes the tiles in which a dot really changed, so drawing the same thing again sends nothing. |
@@ -25,6 +30,7 @@ the panel is a trait. The crate has no dependencies (optional ones only: `embedd
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
 | `present` | The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
+| `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a driver that fills up. For tests and measurements without a device. |
 | `panel` | The `Panel` trait, the four kinds of update (`Quick`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
 
 ![Shapes and letters drawn by the example](docs/shapes.png)
