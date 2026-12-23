@@ -208,6 +208,19 @@ impl Pattern {
         Pattern::from_thresholds(size, size, &t)
     }
 
+    /// The same pattern with its ends cut: greys under `black` are all black and greys
+    /// from `white` all white, as with a pattern of few steps. (A pattern of many steps
+    /// shows a near-black as black with a few light dots, which a picture meant to be
+    /// black there does not want.)
+    pub fn clamped(&self, black: u8, white: u8) -> Pattern {
+        let t: Vec<u16> = self
+            .t
+            .iter()
+            .map(|t| (*t).clamp(black as u16, white as u16))
+            .collect();
+        Pattern::from_thresholds(self.w, self.h, &t)
+    }
+
     pub fn width(&self) -> usize {
         self.w
     }
