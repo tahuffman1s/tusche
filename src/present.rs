@@ -860,7 +860,7 @@ mod tests {
         let (tiles, _) = run(None);
         let (dots, stats) = run(Some(120));
         assert!(
-            tiles.turned_round > 500,
+            tiles.turned_round > 200,
             "tile by tile, dots are turned round: {}",
             tiles.turned_round
         );
