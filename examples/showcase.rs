@@ -175,8 +175,8 @@ fn draw(c: &mut Canvas, f: &Fonts, scene: usize, t: u64, totals: (u64, u64, u64)
             // A hand that goes round, and a bar that fills.
             for k in 0..12 {
                 let (p, q) = (
-                    turn(150.0, 420.0, 70.0, k as f32 * 0.5236),
-                    turn(150.0, 420.0, 80.0, k as f32 * 0.5236),
+                    turn(150.0, 420.0, 70.0, k as f32 * std::f32::consts::FRAC_PI_6),
+                    turn(150.0, 420.0, 80.0, k as f32 * std::f32::consts::FRAC_PI_6),
                 );
                 c.line(p, q, 2, Ink::Black);
             }
