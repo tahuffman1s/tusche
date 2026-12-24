@@ -29,9 +29,9 @@ way and the quick mode's shadows are part of the picture.
 | `eg` | With the feature `embedded-graphics`: the canvas as a draw target of that crate, for its shapes, fonts and pictures. |
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
-| `present` | Also: sixty looks a second, tile by tile, dot by dot or by how fast the picture moves; a quick mode of four greys. The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
-| `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a driver that fills up. For tests and measurements without a device. |
-| `panel` | The `Panel` trait, the four kinds of update (`Quick`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
+| `present` | Also: what moves goes in the panel's direct mode while it has one, by itself; sixty looks a second, tile by tile, dot by dot or by how fast the picture moves; a quick mode of four greys. The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
+| `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a direct mode of half its time, a driver that fills up. For tests and measurements without a device. |
+| `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
 
 ![Shapes and letters drawn by the example](docs/shapes.png)
 
@@ -86,7 +86,15 @@ presenter in the same way.
 
 ## Status
 
-0.1: the parts above, tested. Not yet here: backends for real devices.
+0.2: the parts above, tested. Not yet here: backends for real devices.
+
+New in 0.2: `Mode::Direct`, for a panel whose driver can drive a dot straight to where it
+should be and keep count of what it is owed (eros's e-ink driver has such a mode,
+`EROS_WF_DIRECT`). A panel says whether it has the mode now (`Panel::supports`), and a
+`Presenter` uses it for what moves whenever it does and the quick mode whenever it does
+not, asked again at every flush (`Options::direct`, on by default). `Mode` has a new
+variant, so a `match` over it needs a new arm: show it as `Quick` where there is no such
+mode.
 
 Features: `std` (on unless turned off; without it the crate needs only `alloc` and builds
 for microcontrollers, less outline fonts, packed fonts and the making of blue noise),

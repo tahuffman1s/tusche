@@ -75,7 +75,7 @@ impl Dot {
         // A quick turn leaves a little of what the dot was; a grey update takes most
         // of the shadows away, a flash all of them.
         let shadow = match mode {
-            Mode::Quick | Mode::Quick4 | Mode::Mono => (self.shadow
+            Mode::Quick | Mode::Direct | Mode::Quick4 | Mode::Mono => (self.shadow
                 + if new > self.asked { -SHADOW } else { SHADOW })
             .clamp(-SHADOW_MOST, SHADOW_MOST),
             Mode::Grey => self.shadow / 4,
@@ -92,6 +92,10 @@ impl Dot {
             then: None,
         };
         match mode {
+            Mode::Direct => {
+                wear.quick_turns += 1;
+                wear.direct_turns += 1;
+            }
             Mode::Quick | Mode::Quick4 | Mode::Mono => wear.quick_turns += 1,
             Mode::Grey | Mode::Flash => wear.grey_turns += 1,
         }
@@ -143,6 +147,8 @@ pub struct Wear {
     /// Dots started on a turn, by kind of mode.
     pub quick_turns: u64,
     pub grey_turns: u64,
+    /// Those of the quick turns that went in the direct mode.
+    pub direct_turns: u64,
     /// Dots a quick update should have turned but could not, because they were greys.
     pub blind: u64,
     /// On a panel that cannot turn a dot round: times a dot was asked to turn on its way
@@ -163,6 +169,8 @@ pub struct SimPanel {
     flights: VecDeque<u64>,
     /// Whether a dot on its way can be turned round where it is.
     turns: bool,
+    /// Whether it has [`Mode::Direct`].
+    direct: bool,
     wear: Wear,
 }
 
@@ -183,6 +191,7 @@ impl SimPanel {
             dots: vec![white; w * h],
             flights: VecDeque::new(),
             turns: true,
+            direct: false,
             wear: Wear::default(),
         }
     }
@@ -194,6 +203,20 @@ impl SimPanel {
     pub fn without_turning(mut self) -> SimPanel {
         self.turns = false;
         self
+    }
+
+    /// The same panel with a direct mode ([`Mode::Direct`]): a dot turns in half the
+    /// quick mode's time ([`Profile::direct_ms`]), from a grey too. Without it the panel
+    /// says so ([`Panel::supports`]) and shows such updates as [`Mode::Quick`].
+    pub fn with_direct(mut self) -> SimPanel {
+        self.direct = true;
+        self
+    }
+
+    /// Switch the direct mode on or off while the panel runs (as a panel that has it
+    /// only when warm does).
+    pub fn set_direct(&mut self, on: bool) {
+        self.direct = on;
     }
 
     /// The time, for the calls that follow (ms).
@@ -264,8 +287,14 @@ impl Panel for SimPanel {
                 self.w.min(frame.width) as u32,
                 self.h.min(frame.height) as u32,
             ));
-            let takes = match u.mode {
+            let mode = if u.mode == Mode::Direct && !self.direct {
+                Mode::Quick
+            } else {
+                u.mode
+            };
+            let takes = match mode {
                 Mode::Quick => quick,
+                Mode::Direct => p.direct_ms() as u16,
                 Mode::Quick4 => quick + quick / 4,
                 Mode::Mono => quick + quick / 2,
                 Mode::Grey => grey,
@@ -278,19 +307,19 @@ impl Panel for SimPanel {
                     let new = frame.pixels[y * frame.width + x];
                     // The modes of two levels show black or white; the grey ones, the
                     // panel's sixteen greys.
-                    let new = match u.mode {
-                        Mode::Quick | Mode::Mono => (new >= 128) as u8 * 255,
+                    let new = match mode {
+                        Mode::Quick | Mode::Direct | Mode::Mono => (new >= 128) as u8 * 255,
                         Mode::Quick4 => ((new as u16 + 42) / 85 * 85) as u8,
                         Mode::Grey | Mode::Flash => new / 17 * 17,
                     };
                     if !self.turns && now < d.start + d.takes as u64 {
                         // It cannot be turned round: what is asked of it waits until it
                         // has arrived (the last asked counts).
-                        d.then = Some((new, u.mode, takes));
+                        d.then = Some((new, mode, takes));
                         self.wear.waited += 1;
                         continue;
                     }
-                    d.drive(new, u.mode, takes, now, &mut self.wear);
+                    d.drive(new, mode, takes, now, &mut self.wear);
                 }
             }
             self.flights.push_back(now + takes as u64);
@@ -299,6 +328,10 @@ impl Panel for SimPanel {
         self.wear.calls += 1;
         self.wear.updates += updates.len() as u64;
         Ok(())
+    }
+
+    fn supports(&self, mode: Mode) -> bool {
+        mode != Mode::Direct || self.direct
     }
 }
 
@@ -312,6 +345,38 @@ mod tests {
             rect: Rect::new(0, 0, 40, 30),
             mode,
         }]
+    }
+
+    #[test]
+    fn the_direct_mode_takes_half_the_time_and_drives_from_greys() {
+        let (p, mut c) = setup();
+        let mut p = p.with_direct();
+        assert!(p.supports(Mode::Direct) && Profile::default().direct_ms() == 60);
+        c.fill(Ink::Black);
+        p.at(0).present(&c.frame(), &all(Mode::Direct)).unwrap();
+        // Half way after 30 ms, there after 60 (a shadow apart), where quick needs 120.
+        assert!((120..136).contains(&p.view(30)[0]), "{}", p.view(30)[0]);
+        assert!(p.view(60)[0] <= SHADOW as u8 && !p.busy(60) && p.busy(59));
+        assert_eq!(p.wear().direct_turns, 40 * 30);
+        // From greys, which the quick mode is blind to.
+        c.fill(Ink::Grey(0x80));
+        p.at(1000).present(&c.frame(), &all(Mode::Grey)).unwrap();
+        c.fill(Ink::Black);
+        p.at(2000).present(&c.frame(), &all(Mode::Direct)).unwrap();
+        assert_eq!(p.wear().blind, 0);
+        assert!(p.view(2100)[0] < 40);
+    }
+
+    #[test]
+    fn a_panel_without_the_direct_mode_shows_it_as_quick() {
+        let (mut p, mut c) = setup();
+        assert!(!p.supports(Mode::Direct) && p.supports(Mode::Quick));
+        c.fill(Ink::Black);
+        p.at(0).present(&c.frame(), &all(Mode::Direct)).unwrap();
+        assert!(p.busy(100) && !p.busy(120));
+        assert_eq!((p.wear().direct_turns, p.wear().quick_turns), (0, 1200));
+        p.set_direct(true);
+        assert!(p.supports(Mode::Direct));
     }
 
     fn setup() -> (SimPanel, Canvas) {

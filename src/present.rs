@@ -12,6 +12,9 @@
 //!   after the sender's pause, as one picture.
 //! - **Tiles that leave the greys** go in the mode that drives from greys
 //!   ([`Mode::Mono`]), the rest in the quickest ([`Mode::Quick`]).
+//! - **Direct where the panel can** ([`Options::direct`], on by default). The panel is
+//!   asked at every flush whether it has [`Mode::Direct`] now; while it does, what moves
+//!   goes direct, and quick again when it does not. The program does nothing for it.
 //! - **When the picture has come to rest** (with [`Options::rest`]) what was shown quick
 //!   is shown once more in the panel's greys, which takes the quick mode's shadows away;
 //!   the program may draw those tiles again in real greys for it ([`Pass::Clean`]).
@@ -135,6 +138,14 @@ pub struct Options {
     /// The mode for what moves: [`Mode::Quick`], or [`Mode::Quick4`] for a picture drawn
     /// in four greys.
     pub quick: Mode,
+    /// Go direct where the panel can: on every flush the panel is asked whether it has
+    /// [`Mode::Direct`] now ([`Panel::supports`]), and what would go in [`Mode::Quick`]
+    /// goes direct while it does, and quick again when it does not (a panel may have the
+    /// mode only when warm, or lose it to a setting). Nothing else changes with it but
+    /// the time a dot is taken to need where dots are paced ([`Options::per_dot`],
+    /// [`Options::by_speed`]): half. On by default; a panel says it has the mode only
+    /// when it does, so this costs nothing elsewhere. Not with [`Mode::Quick4`].
+    pub direct: bool,
 }
 
 impl Default for Options {
@@ -147,6 +158,7 @@ impl Default for Options {
             per_dot: None,
             by_speed: None,
             quick: Mode::Quick,
+            direct: true,
         }
     }
 }
@@ -201,6 +213,8 @@ pub struct Presenter {
     /// A tile was marked since the last flush; when one last was (ms).
     moved: bool,
     changed_ms: u64,
+    /// The last flush that sent anything went direct.
+    direct: bool,
     /// The panel refused a clean-up: not again before this (ms).
     rest_after: u64,
     /// Dot by dot: when each dot of the area will have turned (ms), and the whole screen
@@ -237,6 +251,7 @@ impl Presenter {
             wear: vec![0; grid.len()],
             moved: false,
             changed_ms: 0,
+            direct: false,
             rest_after: 0,
             busy: Vec::new(),
             out: Vec::new(),
@@ -285,6 +300,12 @@ impl Presenter {
     }
 
     /// Whether the panel has tile `i` as the screen `pixels` has it.
+    /// Whether what moves goes direct ([`Options::direct`]): as of the last flush that
+    /// had something due.
+    pub fn is_direct(&self) -> bool {
+        self.direct
+    }
+
     pub fn is_shown(&self, i: usize, pixels: &[u8], stride: usize) -> bool {
         self.differs(i, pixels, stride) == 0
     }
@@ -480,8 +501,22 @@ impl Presenter {
         };
         // Dot by dot or by its speed: how long a dot takes, and the share of dots on
         // their way a tile may go with (by its speed only).
+        // Direct while the panel has it, quick when it has not: asked every time.
+        let direct =
+            self.opts.direct && self.opts.quick == Mode::Quick && panel.supports(Mode::Direct);
+        self.direct = direct;
+        let quick = if direct {
+            Mode::Direct
+        } else {
+            self.opts.quick
+        };
         let whole = self.opts.by_speed.map(|b| b.turn_percent);
-        let dot_ms = self.opts.by_speed.map(|b| b.dot_ms).or(self.opts.per_dot);
+        let dot_ms = self
+            .opts
+            .by_speed
+            .map(|b| b.dot_ms)
+            .or(self.opts.per_dot)
+            .map(|ms| if direct { ms / 2 } else { ms });
         if dot_ms.is_some() && self.out.len() != pixels.len() {
             // The screen as the panel is given it: the picture's area as the panel has it.
             self.out = pixels.to_vec();
@@ -509,7 +544,7 @@ impl Presenter {
                     self.opts.quick
                 },
             ),
-            (&out.tiles, self.opts.quick),
+            (&out.tiles, quick),
         ] {
             let mut new = Vec::with_capacity(part.len());
             for &i in part {
@@ -724,6 +759,63 @@ mod tests {
         let mut p = Presenter::new(AREA, 20, pace(), opts);
         p.redrawn_quick(&c.frame());
         (c, p, Recorder::default())
+    }
+
+    #[test]
+    fn what_moves_goes_direct_while_the_panel_can_and_quick_when_it_cannot() {
+        let mode = |panel: &Recorder| panel.calls.last().unwrap()[0].mode;
+        let (mut c, mut p, mut panel) = shown(Options::default());
+        // A panel without the mode: quick, as ever.
+        c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+        p.flush_canvas(0, &mut panel, &mut c);
+        assert_eq!((mode(&panel), p.is_direct()), (Mode::Quick, false));
+        // It has it now (it has warmed up): the next thing that moves goes direct...
+        panel.direct = true;
+        c.rect(Rect::new(45, 35, 10, 10), Ink::White);
+        p.flush_canvas(1000, &mut panel, &mut c);
+        assert_eq!((mode(&panel), p.is_direct()), (Mode::Direct, true));
+        // ...and quick again when it is gone, with nothing done by the program.
+        panel.direct = false;
+        c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+        p.flush_canvas(2000, &mut panel, &mut c);
+        assert_eq!((mode(&panel), p.is_direct()), (Mode::Quick, false));
+        // Turned off, or with a picture of four greys, the panel is not taken up on it.
+        panel.direct = true;
+        for opts in [
+            Options {
+                direct: false,
+                ..Options::default()
+            },
+            Options {
+                quick: Mode::Quick4,
+                ..Options::default()
+            },
+        ] {
+            let (mut c, mut p, _) = shown(opts);
+            c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+            p.flush_canvas(0, &mut panel, &mut c);
+            assert_eq!((mode(&panel), p.is_direct()), (opts.quick, false));
+        }
+    }
+
+    #[test]
+    fn a_tile_that_leaves_the_greys_does_so_in_its_own_mode_when_the_rest_goes_direct() {
+        let mut c = Canvas::new(200, 120);
+        c.set_tiles(AREA, 20);
+        c.fill(Ink::White);
+        c.take_damage(&mut Vec::new());
+        let mut p = Presenter::new(AREA, 20, pace(), Options::default());
+        p.redrawn(&c.frame());
+        let mut panel = Recorder {
+            direct: true,
+            ..Recorder::default()
+        };
+        c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+        p.flush_canvas(0, &mut panel, &mut c);
+        c.rect(Rect::new(45, 35, 10, 10), Ink::White);
+        p.flush_canvas(1000, &mut panel, &mut c);
+        let modes: Vec<Mode> = panel.updates().map(|u| u.mode).collect();
+        assert_eq!(modes, vec![Mode::Mono, Mode::Direct]);
     }
 
     #[test]

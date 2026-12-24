@@ -50,12 +50,21 @@ impl Rect {
 }
 
 /// How a rectangle is driven. Panels name their modes differently (A2, DU, GL16, GC16
-/// and others); these are the four kinds a moving picture needs.
+/// and others); these are the kinds a moving picture needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     /// The quickest: black and white, and only a dot that is black or white now is driven.
     /// For what moves.
     Quick,
+    /// Quicker still, on a panel that has it ([`Panel::supports`]): black and white, each
+    /// dot driven straight to where it should be. A quick mode usually drives a dot the
+    /// wrong way first, where nothing is seen, so that the turn evens itself out; this one
+    /// leaves that half out, so a dot is seen to move at once and is there in about half
+    /// the time. The driver keeps count of what each dot is owed and pays it when the dot
+    /// turns back or is shown in greys again, so what was shown direct should be shown in
+    /// [`Mode::Grey`] once it stands still ([`crate::present::Rest`] does). A dot is driven
+    /// from a grey too. A panel without the mode shows it as [`Mode::Quick`].
+    Direct,
     /// Quick, in four greys (black, two greys, white): smoother greys for what moves, on
     /// a panel that has such a mode. A dot is driven from any of the four.
     Quick4,
@@ -90,6 +99,14 @@ pub struct Full;
 pub trait Panel {
     /// Show `updates` of `frame`, all of them or none.
     fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Full>;
+
+    /// Whether the panel has this mode, now: it can change while a program runs (a
+    /// panel may have its direct mode only when it is warm enough), so ask when it
+    /// matters, as [`crate::Presenter`] does on every flush. Every panel has the modes
+    /// but [`Mode::Direct`], which it must say it has.
+    fn supports(&self, mode: Mode) -> bool {
+        mode != Mode::Direct
+    }
 }
 
 /// A panel's limits.
@@ -101,6 +118,13 @@ pub struct Profile {
     pub quick_ms: u64,
     /// How long the grey mode takes (ms).
     pub grey_ms: u64,
+}
+
+impl Profile {
+    /// How long [`Mode::Direct`] takes to turn a dot (ms): half the quick mode's time.
+    pub fn direct_ms(&self) -> u64 {
+        self.quick_ms / 2
+    }
 }
 
 impl Default for Profile {
@@ -125,6 +149,8 @@ pub struct Recorder {
     /// While set, the panel is full: calls are refused (and counted).
     pub full: bool,
     pub refused: usize,
+    /// Whether it says it has [`Mode::Direct`].
+    pub direct: bool,
 }
 
 impl Recorder {
@@ -144,5 +170,9 @@ impl Panel for Recorder {
         self.screen.clear();
         self.screen.extend_from_slice(frame.pixels);
         Ok(())
+    }
+
+    fn supports(&self, mode: Mode) -> bool {
+        mode != Mode::Direct || self.direct
     }
 }
