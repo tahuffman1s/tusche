@@ -95,6 +95,39 @@ pub struct Rest {
     pub grey_ms: u64,
     /// The most rectangles a clean-up is sent as.
     pub max_rects: usize,
+    /// Each tile rests by itself: one that has stood for `still_ms` is cleaned while the
+    /// rest of the picture goes on moving (a score that stands above a game). Without
+    /// it nothing is cleaned until the whole picture stands.
+    pub each_tile: bool,
+    /// Clean by what is foreseen ([`crate::ghost`]) and not by count: a tile is cleaned
+    /// only when a shadow would be seen on it, and flashed only when it is a strong one.
+    pub foresee: Option<Foresee>,
+}
+
+/// Cleaning by the shadows foreseen. The two bounds are what the dots of a tile are off
+/// on average, in hundredths of a 255th of the way from black to white, a dot on a flat
+/// part of the picture counted twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Foresee {
+    pub weights: crate::ghost::Weights,
+    /// From here a tile is cleaned when it rests.
+    pub clean: u32,
+    /// From here its clean-up is a flash. 0: never.
+    pub flash: u32,
+    /// How long a dot takes to turn in the quick mode (ms; half as long is taken while
+    /// the picture goes direct): a tile sent again sooner has turned dots on their way.
+    pub turn_ms: u64,
+}
+
+impl Default for Foresee {
+    fn default() -> Foresee {
+        Foresee {
+            weights: crate::ghost::Weights::default(),
+            clean: 100,
+            flash: 6000,
+            turn_ms: 120,
+        }
+    }
 }
 
 impl Default for Rest {
@@ -104,6 +137,8 @@ impl Default for Rest {
             flash_wear: 0,
             grey_ms: 900,
             max_rects: 4,
+            each_tile: false,
+            foresee: None,
         }
     }
 }
@@ -197,6 +232,8 @@ pub struct Stats {
     pub refused: u64,
     /// Clean-ups at rest.
     pub rests: u64,
+    /// Tiles at rest that were not cleaned because no shadow was foreseen on them.
+    pub spared: u64,
 }
 
 pub struct Presenter {
@@ -210,6 +247,12 @@ pub struct Presenter {
     /// Tiles shown quick since they were last shown in greys, and how often.
     rough: Vec<bool>,
     wear: Vec<u16>,
+    /// When each tile last went to the panel (ms).
+    sent_ms: Vec<u64>,
+    /// The shadows foreseen ([`Rest::foresee`]), made when first needed.
+    ghost: Option<crate::ghost::Ghost>,
+    /// A tile as the panel had it, for the ghost's count.
+    was: Vec<u8>,
     /// A tile was marked since the last flush; when one last was (ms).
     moved: bool,
     changed_ms: u64,
@@ -249,6 +292,9 @@ impl Presenter {
             shown: vec![0; area.w as usize * area.h as usize],
             rough: vec![false; grid.len()],
             wear: vec![0; grid.len()],
+            sent_ms: vec![0; grid.len()],
+            ghost: None,
+            was: Vec::new(),
             moved: false,
             changed_ms: 0,
             direct: false,
@@ -368,6 +414,9 @@ impl Presenter {
         self.sender.redrawn();
         self.rough.fill(false);
         self.wear.fill(0);
+        if let Some(g) = &mut self.ghost {
+            g.clear();
+        }
         self.moved = false;
         self.busy.clear();
         self.out.clear();
@@ -401,6 +450,67 @@ impl Presenter {
     }
 
     /// The panel has tile `i` as the screen has it.
+    /// The shadows foreseen on tile `i`, as they would be seen on the picture the panel
+    /// has: what its dots are off on average, in hundredths of a 255th (0 without
+    /// [`Rest::foresee`]).
+    pub fn foreseen(&self, i: usize) -> u32 {
+        let Some(g) = &self.ghost else { return 0 };
+        let t = self.tile;
+        let r = Rect::new(
+            (i % self.grid.cols * t) as i32,
+            (i / self.grid.cols * t) as i32,
+            t as u32,
+            t as u32,
+        );
+        (g.seen(r, &self.shown) * 100 / (t * t) as u64) as u32
+    }
+
+    /// The shadows foreseen, dot by dot, in the picture's own dots (none without
+    /// [`Rest::foresee`], or before anything was sent).
+    pub fn ghost(&self) -> Option<&crate::ghost::Ghost> {
+        self.ghost.as_ref()
+    }
+
+    /// Before tile `i` goes to the panel: what the panel has of it is put by.
+    fn before(&mut self, i: usize) {
+        if self.opts.rest.and_then(|r| r.foresee).is_none() {
+            return;
+        }
+        let (t, w) = (self.tile, self.area.w as usize);
+        let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
+        self.was.clear();
+        for row in y..y + t {
+            self.was
+                .extend_from_slice(&self.shown[row * w + x..row * w + x + t]);
+        }
+    }
+
+    /// After it went, in `mode`: the ghost counts what its dots were turned.
+    fn after(&mut self, i: usize, mode: Mode, now_ms: u64) {
+        let Some(f) = self.opts.rest.and_then(|r| r.foresee) else {
+            return;
+        };
+        let (t, w) = (self.tile, self.area.w as usize);
+        let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
+        let turn_ms = if self.direct {
+            f.turn_ms / 2
+        } else {
+            f.turn_ms
+        };
+        let h = self.shown.len() / w.max(1);
+        let ghost = self
+            .ghost
+            .get_or_insert_with(|| crate::ghost::Ghost::new(w, h, f.weights));
+        ghost.moved(
+            Rect::new(x as i32, y as i32, t as u32, t as u32),
+            &self.was,
+            &self.shown,
+            mode,
+            now_ms,
+            turn_ms,
+        );
+    }
+
     fn keep(&mut self, i: usize, pixels: &[u8], stride: usize) {
         let (t, w) = (self.tile, self.area.w as usize);
         let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
@@ -617,12 +727,19 @@ impl Presenter {
         }
         self.sender.flying(updates.len(), now_ms);
         for &i in &sent {
+            self.before(i);
             match dot_ms {
                 Some(ms) => self.land(i, stride, Some(now_ms + ms)),
                 None => self.keep(i, pixels, stride),
             }
+            self.after(i, quick, now_ms);
+            self.sent_ms[i] = now_ms;
             self.rough[i] = true;
             self.wear[i] = self.wear[i].saturating_add(1);
+        }
+        // A tile that stands is cleaned while the others move.
+        if self.opts.rest.is_some_and(|r| r.each_tile) {
+            self.rest(now_ms, panel, pixels, stride, &mut draw);
         }
         self.stats.presents += 1;
         self.stats.updates += updates.len() as u64;
@@ -646,15 +763,48 @@ impl Presenter {
         let Some(rest) = self.opts.rest else {
             return Flush::Idle;
         };
-        let still = self.sender.at_rest()
-            && now_ms.saturating_sub(self.changed_ms) >= rest.still_ms
-            && now_ms >= self.rest_after;
+        let still = if rest.each_tile {
+            now_ms >= self.rest_after
+        } else {
+            self.sender.at_rest()
+                && now_ms.saturating_sub(self.changed_ms) >= rest.still_ms
+                && now_ms >= self.rest_after
+        };
         if !still || !self.rough.contains(&true) || self.sender.room(now_ms) < rest.max_rects.max(1)
         {
             return Flush::Idle;
         }
-        let tiles: Vec<usize> = (0..self.grid.len()).filter(|i| self.rough[*i]).collect();
-        let flash = rest.flash_wear > 0 && tiles.iter().any(|&i| self.wear[i] >= rest.flash_wear);
+        let mut tiles: Vec<usize> = (0..self.grid.len())
+            .filter(|&i| {
+                self.rough[i]
+                    && (!rest.each_tile
+                        || (!self.sender.marked(i)
+                            && now_ms.saturating_sub(self.sent_ms[i]) >= rest.still_ms))
+            })
+            .collect();
+        let mut flash =
+            rest.flash_wear > 0 && tiles.iter().any(|&i| self.wear[i] >= rest.flash_wear);
+        if let Some(f) = rest.foresee {
+            // Only where a shadow would be seen; the rest is as good as clean.
+            let seen: Vec<u32> = tiles.iter().map(|&i| self.foreseen(i)).collect();
+            for (&i, &s) in tiles.iter().zip(&seen) {
+                if s < f.clean {
+                    self.rough[i] = false;
+                    self.stats.spared += 1;
+                }
+            }
+            flash = f.flash > 0 && seen.iter().any(|&s| s >= f.flash);
+            let keep: Vec<usize> = tiles
+                .iter()
+                .zip(&seen)
+                .filter(|(_, &s)| s >= f.clean)
+                .map(|(&i, _)| i)
+                .collect();
+            tiles = keep;
+        }
+        if tiles.is_empty() {
+            return Flush::Idle;
+        }
         for &i in &tiles {
             draw(i, self.tile_rect(i), Pass::Clean, pixels);
         }
@@ -688,7 +838,9 @@ impl Presenter {
         self.sender.flying_for(updates.len(), now_ms, rest.grey_ms);
         self.sender.freshen(&tiles);
         for &i in &tiles {
+            self.before(i);
             self.keep(i, pixels, stride);
+            self.after(i, mode, now_ms);
             self.rough[i] = false;
             if flash {
                 self.wear[i] = 0;

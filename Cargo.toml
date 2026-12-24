@@ -1,6 +1,6 @@
 [package]
 name = "tusche"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "A low-level graphics API for e-ink: greys as dots, tiles, and pacing what goes to the panel"

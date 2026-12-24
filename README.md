@@ -30,6 +30,7 @@ way and the quick mode's shadows are part of the picture.
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
 | `present` | Also: what moves goes in the panel's direct mode while it has one, by itself; sixty looks a second, tile by tile, dot by dot or by how fast the picture moves; a quick mode of four greys. The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
+| `ghost` | Shadows foreseen: a count, dot by dot, of what the quick modes have left on the panel, so that a picture is cleaned only where a shadow would be seen. Its weights are careful guesses until fitted to a panel (`ghost::fit`). |
 | `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a direct mode of half its time, a driver that fills up. For tests and measurements without a device. |
 | `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
 
@@ -86,7 +87,15 @@ presenter in the same way.
 
 ## Status
 
-0.2: the parts above, tested. Not yet here: backends for real devices.
+0.3: the parts above, tested. Not yet here: backends for real devices.
+
+New in 0.3: cleaning by the shadows foreseen (`Rest::foresee`) and tile by tile
+(`Rest::each_tile`: a tile that stands is cleaned while the rest of the picture moves). The
+count is kept in parts of the way from black to white, so it means the same on any panel.
+It has been tried only on the simulated panel, whose ink can now be set (`sim::Ink`): there
+it follows what the panel has on four inks unlike each other, and `ghost::fit` finds an
+ink's numbers from what one game left. The simulated ink is of the same form as the count,
+so this shows that the bookkeeping is right, not that real ink behaves so.
 
 New in 0.2: `Mode::Direct`, for a panel whose driver can drive a dot straight to where it
 should be and keep count of what it is owed (eros's e-ink driver has such a mode,

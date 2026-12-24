@@ -32,6 +32,36 @@ use crate::panel::{Frame, Full, Mode, Panel, Profile, Update};
 const SHADOW: i16 = 10;
 const SHADOW_MOST: i16 = 60;
 
+/// How a panel's ink leaves shadows: the numbers a real panel hides, here to be set, so
+/// that what is built on the simulated panel can be tried on panels unlike each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ink {
+    /// What a quick turn leaves undone, of 255.
+    pub shadow: i16,
+    /// The most that builds up.
+    pub most: i16,
+    /// A turn started while the dot was still on its way leaves this much more.
+    pub rushed: i16,
+    /// What a grey update keeps of a shadow, in hundredths.
+    pub grey_keeps: i16,
+    /// A grey update drives a dot that is as asked too, where a quick mode left it
+    /// short (a driver that keeps count of what its quick modes left does; many drive
+    /// only the dots that are asked to change).
+    pub grey_cleans: bool,
+}
+
+impl Default for Ink {
+    fn default() -> Ink {
+        Ink {
+            shadow: SHADOW,
+            most: SHADOW_MOST,
+            rushed: 0,
+            grey_keeps: 25,
+            grey_cleans: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Dot {
     /// Where it was when it was last started, and where it is going (0 to 255).
@@ -54,8 +84,11 @@ struct Dot {
 
 impl Dot {
     /// Start towards `new` at `now`, in a mode that takes `takes`.
-    fn drive(&mut self, new: u8, mode: Mode, takes: u16, now: u64, wear: &mut Wear) {
-        if mode != Mode::Flash && new == self.asked {
+    fn drive(&mut self, new: u8, mode: Mode, takes: u16, now: u64, wear: &mut Wear, ink: &Ink) {
+        if mode != Mode::Flash
+            && new == self.asked
+            && !(mode == Mode::Grey && ink.grey_cleans && self.shadow != 0)
+        {
             return;
         }
         let blind = match mode {
@@ -69,16 +102,18 @@ impl Dot {
             return;
         }
         let here = self.now_at(now);
-        if now < self.start + self.takes as u64 {
+        let rushed = now < self.start + self.takes as u64;
+        if rushed {
             wear.turned_round += 1;
         }
+        let left = ink.shadow + if rushed { ink.rushed } else { 0 };
         // A quick turn leaves a little of what the dot was; a grey update takes most
         // of the shadows away, a flash all of them.
         let shadow = match mode {
             Mode::Quick | Mode::Direct | Mode::Quick4 | Mode::Mono => (self.shadow
-                + if new > self.asked { -SHADOW } else { SHADOW })
-            .clamp(-SHADOW_MOST, SHADOW_MOST),
-            Mode::Grey => self.shadow / 4,
+                + if new > self.asked { -left } else { left })
+            .clamp(-ink.most, ink.most),
+            Mode::Grey => self.shadow * ink.grey_keeps / 100,
             Mode::Flash => 0,
         };
         *self = Dot {
@@ -102,18 +137,18 @@ impl Dot {
     }
 
     /// What waited for it to arrive is started, if it has arrived by `now`.
-    fn arrive(&mut self, now: u64, wear: &mut Wear) {
+    fn arrive(&mut self, now: u64, wear: &mut Wear, ink: &Ink) {
         let end = self.start + self.takes as u64;
         if let (Some((new, mode, takes)), true) = (self.then, now >= end) {
             self.then = None;
-            self.drive(new, mode, takes, end, wear);
+            self.drive(new, mode, takes, end, wear, ink);
         }
     }
 
     /// Where it is at `now`, what waits for it to arrive taken into account.
-    fn at(&self, now: u64) -> u8 {
+    fn at(&self, now: u64, ink: &Ink) -> u8 {
         let mut d = *self;
-        d.arrive(now, &mut Wear::default());
+        d.arrive(now, &mut Wear::default(), ink);
         d.now_at(now)
     }
 
@@ -171,6 +206,7 @@ pub struct SimPanel {
     turns: bool,
     /// Whether it has [`Mode::Direct`].
     direct: bool,
+    ink: Ink,
     wear: Wear,
 }
 
@@ -192,6 +228,7 @@ impl SimPanel {
             flights: VecDeque::new(),
             turns: true,
             direct: false,
+            ink: Ink::default(),
             wear: Wear::default(),
         }
     }
@@ -203,6 +240,23 @@ impl SimPanel {
     pub fn without_turning(mut self) -> SimPanel {
         self.turns = false;
         self
+    }
+
+    /// The same panel with another ink.
+    pub fn with_ink(mut self, ink: Ink) -> SimPanel {
+        self.ink = ink;
+        self
+    }
+
+    /// The shadows on the dots of a rectangle: the sum of what each is off, of 255.
+    pub fn shadows_in(&self, r: crate::Rect) -> u64 {
+        let mut sum = 0;
+        for y in r.y.max(0) as usize..(r.bottom().max(0) as usize).min(self.h) {
+            for x in r.x.max(0) as usize..(r.right().max(0) as usize).min(self.w) {
+                sum += self.dots[y * self.w + x].shadow.unsigned_abs() as u64;
+            }
+        }
+        sum
     }
 
     /// The same panel with a direct mode ([`Mode::Direct`]): a dot turns in half the
@@ -235,7 +289,7 @@ impl SimPanel {
 
     /// What is on the panel at `now_ms`: a byte a dot, 0 black to 255 white.
     pub fn view(&self, now_ms: u64) -> Vec<u8> {
-        self.dots.iter().map(|d| d.at(now_ms)).collect()
+        self.dots.iter().map(|d| d.at(now_ms, &self.ink)).collect()
     }
 
     /// Whether any dot is still on its way at `now_ms`.
@@ -303,7 +357,7 @@ impl Panel for SimPanel {
             for y in r.y as usize..r.bottom() as usize {
                 for x in r.x as usize..r.right() as usize {
                     let d = &mut self.dots[y * self.w + x];
-                    d.arrive(now, &mut self.wear);
+                    d.arrive(now, &mut self.wear, &self.ink);
                     let new = frame.pixels[y * frame.width + x];
                     // The modes of two levels show black or white; the grey ones, the
                     // panel's sixteen greys.
@@ -319,7 +373,7 @@ impl Panel for SimPanel {
                         self.wear.waited += 1;
                         continue;
                     }
-                    d.drive(new, mode, takes, now, &mut self.wear);
+                    d.drive(new, mode, takes, now, &mut self.wear, &self.ink);
                 }
             }
             self.flights.push_back(now + takes as u64);
