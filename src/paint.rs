@@ -183,19 +183,37 @@ pub fn paint_levels(
         }
         return;
     }
-    // Any other: which dot of the picture each panel dot across shows (none outside it)
-    // and where it is in the pattern are worked out once.
-    const OUTSIDE: u32 = u32::MAX;
-    let across: Vec<(u32, u32)> = (ax..ax + aw)
-        .map(|px| {
-            let dot = if px < v.x0 || px >= v.x0 + v.pw {
-                OUTSIDE
-            } else {
-                v.dot(px - v.x0).min(v.w - 1) as u32
-            };
-            (dot, sub(px, anchor.0, pw) as u32)
-        })
-        .collect();
+    // Any other. The panel dots across that show the picture (the rest are outside it),
+    // and for each of those which dot of the picture it shows and where it is in the
+    // pattern: worked out once, by steps (no division a dot), and kept on the stack for
+    // an area as narrow as a tile.
+    let lo = v.x0.clamp(ax, ax + aw) - ax;
+    let hi = (v.x0 + v.pw).clamp(ax, ax + aw) - ax;
+    let mut few = [(0u16, 0u16); 64];
+    let mut many = Vec::new();
+    let across: &mut [(u16, u16)] = if hi - lo <= few.len() {
+        &mut few[..hi - lo]
+    } else {
+        many.resize(hi - lo, (0, 0));
+        &mut many
+    };
+    if lo < hi {
+        let n = (ax + lo - v.x0) * v.den + v.phase;
+        let (mut dot, mut over) = (n / v.num, n % v.num);
+        let mut s = sub(ax + lo, anchor.0, pw);
+        for a in across.iter_mut() {
+            *a = (dot.min(v.w - 1) as u16, s as u16);
+            over += v.den;
+            while over >= v.num {
+                over -= v.num;
+                dot += 1;
+            }
+            s += 1;
+            if s == pw {
+                s = 0;
+            }
+        }
+    }
     for py in ay..ay + ah {
         let o = (t.origin.1 + py) * t.stride + t.origin.0 + ax;
         let row = &mut t.pixels[o..o + aw];
@@ -203,20 +221,23 @@ pub fn paint_levels(
             row.fill(outside);
             continue;
         }
+        row[..lo].fill(outside);
+        row[hi..].fill(outside);
         let y = v.dot(py - v.y0).min(v.h - 1);
         let src = &grey[y * v.w..(y + 1) * v.w];
         let sy = sub(py, anchor.1, ph);
         let steps = pattern.row(sy);
-        for (out, &(dot, s)) in row.iter_mut().zip(&across) {
-            *out = if dot == OUTSIDE {
-                outside
-            } else if levels > 2 {
-                pattern.level(src[dot as usize], s as usize, sy, levels)
-            } else if (src[dot as usize] as u16) < steps[s as usize] {
-                0
-            } else {
-                255
-            };
+        let inside = row[lo..hi].iter_mut().zip(across.iter());
+        if levels > 2 {
+            for (out, &(dot, s)) in inside {
+                *out = pattern.level(src[dot as usize], s as usize, sy, levels);
+            }
+        } else {
+            // Black under the pattern's step, white from it: no branch a dot.
+            for (out, &(dot, s)) in inside {
+                let white = src[dot as usize] as u16 >= steps[s as usize];
+                *out = (white as u8).wrapping_neg();
+            }
         }
     }
 }
