@@ -393,7 +393,7 @@ fn a_dot_is_topped_up_once_a_turn_and_owed_no_more_than_a_turn_and_a_top_up() {
         top_up_keeps: ink.top_up_keeps,
     };
     let profile = Profile::default();
-    let most = profile.direct_ms() + profile.top_up_ms();
+    let most = profile.direct_ms + profile.top_up_ms;
     for moving in [false, true] {
         let (panel, p) = topped(ink, weights, moving);
         let foreseen = p.ghost().map_or(0, |g| g.on(AREA));

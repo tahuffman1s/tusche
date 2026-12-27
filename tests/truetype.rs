@@ -1,5 +1,7 @@
 //! A TrueType font turned into dots.
 #![cfg(feature = "truetype")]
+// A list of ranges with one range in it is what is meant.
+#![allow(clippy::single_range_in_vec_init)]
 
 use tusche::face::LATIN;
 use tusche::{Canvas, Face, Ink, Rect};

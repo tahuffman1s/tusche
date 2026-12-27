@@ -13,7 +13,7 @@
 use tusche::face::LATIN;
 use tusche::present::{Flush, Options, Presenter, Rest};
 use tusche::{
-    Canvas, Face, Font, Frame, Full, Ink, Mode, Pace, Panel, Pattern, Profile, Rect, SimPanel,
+    Canvas, Face, Font, Frame, Ink, Mode, Pace, Panel, Pattern, Profile, Rect, Refused, SimPanel,
     Style, Update,
 };
 
@@ -31,7 +31,7 @@ struct Filmed {
 }
 
 impl Panel for Filmed {
-    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Full> {
+    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Refused> {
         self.sim.at(self.now).present(frame, updates)?;
         self.sent.extend(updates.iter().map(|u| (u.rect, self.now)));
         Ok(())

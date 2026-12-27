@@ -1,12 +1,18 @@
 [package]
 name = "tusche"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
+# What the crate itself needs. A feature that brings a dependency in needs what that needs.
+rust-version = "1.87"
 license = "AGPL-3.0-or-later"
 description = "A low-level graphics API for e-ink: greys as dots, tiles, and pacing what goes to the panel"
 repository = "https://github.com/tahuffman1s/tusche"
 keywords = ["e-ink", "epaper", "dithering", "graphics"]
 categories = ["graphics", "embedded", "rendering"]
+readme = "README.md"
+# The film, the comparisons with the programs Tusche came from and the fuzzing are not
+# part of what a program that uses the crate is given.
+exclude = ["/fuzz", "/docs/showcase.gif", "/.github"]
 
 [features]
 default = ["std"]
@@ -36,3 +42,8 @@ opt-level = 2
 [[example]]
 name = "showcase"
 required-features = ["truetype"]
+
+# What runs at every look, timed with the standard library alone: `cargo bench`.
+[[bench]]
+name = "looks"
+harness = false

@@ -95,8 +95,15 @@ pub enum Join {
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
     mask: Vec<bool>,
+    work: Work,
+}
+
+/// The same but for the tiles themselves.
+#[derive(Clone, Debug, Default)]
+struct Work {
     seen: Vec<bool>,
     piece: Vec<usize>,
+    best: Vec<(usize, usize)>,
 }
 
 /// Each piece of the marked tiles (tiles that touch, at a side or a corner) given to
@@ -189,44 +196,76 @@ fn exact_into(mask: &[bool], grid: Grid, out: &mut Vec<Cells>) {
 /// most `max` (at least one). They may then take in tiles that were not marked: a panel
 /// drives only the dots that change.
 pub fn merge(mut v: Vec<Cells>, max: usize) -> Vec<Cells> {
-    merge_in(&mut v, max);
+    merge_in(&mut v, max, &mut Vec::new());
     v
 }
 
-fn merge_in(v: &mut Vec<Cells>, max: usize) {
-    while v.len() > max.max(1) {
-        let mut best = (usize::MAX, 0, 1);
-        for i in 0..v.len() {
-            for j in i + 1..v.len() {
-                // Tiles the joined rectangle takes in that neither held (they may overlap).
-                let extra = v[i]
-                    .join(&v[j])
-                    .area()
-                    .saturating_sub(v[i].area() + v[j].area());
-                if extra < best.0 {
-                    best = (extra, i, j);
+/// Tiles the joining of two rectangles takes in that neither held (they may overlap).
+fn extra(a: &Cells, b: &Cells) -> usize {
+    a.join(b).area().saturating_sub(a.area() + b.area())
+}
+
+/// For rectangle `i`, the one after it whose joining takes in the least (the first of
+/// those), and how much that is.
+fn nearest(v: &[Cells], i: usize) -> (usize, usize) {
+    let mut best = (usize::MAX, usize::MAX);
+    for j in i + 1..v.len() {
+        let e = extra(&v[i], &v[j]);
+        if e < best.0 {
+            best = (e, j);
+        }
+    }
+    best
+}
+
+/// The two that are joined are the first, in the order of the list, of those whose
+/// joining takes in the least. `best` keeps each rectangle's nearest between joinings,
+/// so that many rectangles (a picture of scattered dots) take the square of their number
+/// and not the cube.
+fn merge_in(v: &mut Vec<Cells>, max: usize, best: &mut Vec<(usize, usize)>) {
+    let max = max.max(1);
+    if v.len() <= max {
+        return;
+    }
+    best.clear();
+    best.extend((0..v.len()).map(|i| nearest(v, i)));
+    while v.len() > max {
+        let mut i = 0;
+        for k in 1..v.len() {
+            if best[k].0 < best[i].0 {
+                i = k;
+            }
+        }
+        let j = best[i].1;
+        let last = v.len() - 1;
+        let joined = v[i].join(&v[j]);
+        v.swap_remove(j);
+        best.swap_remove(j);
+        v[i] = joined;
+        // What was last is at `j` now, and `i` is another rectangle: every nearest that
+        // was one of the three is looked for again, the others are held against the two.
+        for k in 0..v.len() {
+            let p = best[k].1;
+            if k == i || k == j || p == i || p == j || p == last {
+                best[k] = nearest(v, k);
+                continue;
+            }
+            for at in [i, j] {
+                if k < at && at < v.len() {
+                    let c = extra(&v[k], &v[at]);
+                    if c < best[k].0 || (c == best[k].0 && at < best[k].1) {
+                        best[k] = (c, at);
+                    }
                 }
             }
         }
-        let (_, i, j) = best;
-        let joined = v[i].join(&v[j]);
-        v.swap_remove(j);
-        v[i] = joined;
     }
 }
 
 /// The marked tiles in at most `max` rectangles.
 pub fn rects_of(mask: &[bool], grid: Grid, max: usize, join: Join) -> Vec<Cells> {
     let mut out = Vec::new();
-    of_into(
-        mask,
-        grid,
-        max,
-        join,
-        &mut Vec::new(),
-        &mut Vec::new(),
-        &mut out,
-    );
+    of_into(mask, grid, max, join, &mut Work::default(), &mut out);
     out
 }
 
@@ -235,15 +274,14 @@ fn of_into(
     grid: Grid,
     max: usize,
     join: Join,
-    seen: &mut Vec<bool>,
-    piece: &mut Vec<usize>,
+    work: &mut Work,
     out: &mut Vec<Cells>,
 ) {
     match join {
         Join::Runs => exact_into(mask, grid, out),
         Join::Pieces => {
             out.clear();
-            each_piece(mask, grid, seen, piece, |p| {
+            each_piece(mask, grid, &mut work.seen, &mut work.piece, |p| {
                 out.push(
                     p.iter()
                         .fold(Cells::one(p[0], grid), |a, &i| a.join(&Cells::one(i, grid))),
@@ -251,7 +289,7 @@ fn of_into(
             });
         }
     }
-    merge_in(out, max);
+    merge_in(out, max, &mut work.best);
 }
 
 /// These tiles (by number) in at most `max` rectangles.
@@ -271,11 +309,11 @@ pub fn rects_into(
     scratch: &mut Scratch,
     out: &mut Vec<Cells>,
 ) {
-    let Scratch { mask, seen, piece } = scratch;
+    let Scratch { mask, work } = scratch;
     mask.clear();
     mask.resize(grid.len(), false);
     tiles.iter().for_each(|&i| mask[i] = true);
-    of_into(mask, grid, max, join, seen, piece, out);
+    of_into(mask, grid, max, join, work, out);
 }
 
 #[cfg(test)]
@@ -297,6 +335,56 @@ mod tests {
         tiles.iter().for_each(|&i| mask[i] = true);
         let held: usize = exact(&mask, grid).iter().map(Cells::area).sum();
         assert_eq!(held, tiles.len());
+    }
+
+    /// Joining as it was written first: every pair looked at before every joining.
+    fn merge_plainly(mut v: Vec<Cells>, max: usize) -> Vec<Cells> {
+        while v.len() > max.max(1) {
+            let mut best = (usize::MAX, 0, 1);
+            for i in 0..v.len() {
+                for j in i + 1..v.len() {
+                    let e = extra(&v[i], &v[j]);
+                    if e < best.0 {
+                        best = (e, i, j);
+                    }
+                }
+            }
+            let (_, i, j) = best;
+            let joined = v[i].join(&v[j]);
+            v.swap_remove(j);
+            v[i] = joined;
+        }
+        v
+    }
+
+    #[test]
+    fn joining_quickly_joins_as_joining_plainly_does() {
+        let mut seed = 0x7475_7363_6865u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for round in 0..3000 {
+            // Few places and small sizes: many joinings take in the same, and it is the
+            // first of them that counts.
+            let (side, size) = ([6, 12, 40][round % 3], [1, 2, 5][round / 3 % 3]);
+            let v: Vec<Cells> = (0..1 + next(40))
+                .map(|_| Cells {
+                    col: next(side),
+                    row: next(side),
+                    cols: 1 + next(size),
+                    rows: 1 + next(size),
+                })
+                .collect();
+            let max = next(8);
+            assert_eq!(
+                merge(v.clone(), max),
+                merge_plainly(v.clone(), max),
+                "{v:?}, {max}"
+            );
+        }
     }
 
     #[test]

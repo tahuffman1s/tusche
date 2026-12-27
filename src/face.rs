@@ -114,6 +114,10 @@ fn gunzip(_: &[u8]) -> Result<Vec<u8>, FontError> {
 
 /// The most a letter may measure, in dots: a guard against files that are not fonts.
 const MOST: usize = 1024;
+/// How far from where it stands a letter is put or the next one follows, at most, and
+/// how high a font is: beyond it a file is not a font (and sums of such numbers would
+/// not fit).
+const FAR: i32 = 4 * MOST as i32;
 
 impl Face {
     fn new(ascent: i32, descent: i32) -> Face {
@@ -138,6 +142,15 @@ impl Face {
     fn finish(mut self) -> Result<Face, FontError> {
         if self.glyphs.is_empty() {
             return bad("it has no letters");
+        }
+        let near = |v: i32| (-FAR..=FAR).contains(&v);
+        if !(near(self.ascent) && near(self.descent)) {
+            return bad("a font of an impossible height");
+        }
+        if self.glyphs.iter().any(|(_, g)| {
+            !(near(g.left) && near(g.top) && near(g.advance) && near(g.smooth_advance))
+        }) {
+            return bad("a letter put impossibly far off");
         }
         // The first of a character wins.
         self.glyphs.sort_by_key(|g| g.0);
@@ -285,6 +298,9 @@ impl Face {
                     if w < 0 || h < 0 || w as usize > MOST || h as usize > MOST {
                         return bad("a letter of an impossible size");
                     }
+                    if !(-FAR..=FAR).contains(&x) || !(-FAR..=FAR).contains(&y) {
+                        return bad("a letter put impossibly far off");
+                    }
                     let n = (w as usize).div_ceil(8);
                     let mut rows = Vec::with_capacity(n * h as usize);
                     for _ in 0..h {
@@ -322,8 +338,8 @@ impl Face {
             }
         }
         // Without the properties, the box around every letter says how high the font is.
-        face.ascent = ascent.unwrap_or(bbox[1] + bbox[3]);
-        face.descent = descent.unwrap_or(-bbox[3]);
+        face.ascent = ascent.unwrap_or(bbox[1].saturating_add(bbox[3]));
+        face.descent = descent.unwrap_or(bbox[3].saturating_neg());
         face.finish()
     }
 
@@ -394,8 +410,9 @@ impl Face {
             // The same in 16 bits: characters, then (after 0xFFFE) sequences, to 0xFFFF.
             let mut i = 0;
             let mut seq = false;
-            for pair in data[end..].chunks_exact(2) {
-                match u16::from_le_bytes([pair[0], pair[1]]) {
+            let mut bytes = data[end..].iter();
+            while let (Some(&low), Some(&high)) = (bytes.next(), bytes.next()) {
+                match u16::from_le_bytes([low, high]) {
                     0xffff => {
                         i += 1;
                         seq = false;

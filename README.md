@@ -87,31 +87,25 @@ presenter in the same way.
 
 ## Status
 
-0.4: the parts above, tested. Not yet here: backends for real devices.
+0.5: the parts above, tested. What changed in each version, and what a program has to do
+to move to it, is in [CHANGELOG.md](CHANGELOG.md).
 
-New in 0.4, for the shadows that what moves leaves behind it at sixty looks a second:
+Not yet here:
 
-- **A top-up** (`Mode::TopUp`, `Options::top_up`). A tile whose dots have arrived and on
-  which a shadow is foreseen is driven a little further towards what it is, while the rest
-  of the picture goes on moving, in the same call as what goes out quick. With
-  `TopUp::moving`, a tile that keeps changing too. A panel says whether it has the mode
-  (`Panel::supports`); only the simulated panel has it so far (`SimPanel::with_top_up`).
-  What a driver must do for it, and how it would sit in eros's, is in
-  [docs/top-up.md](docs/top-up.md): a dot is topped up once between two turns, and what
-  that drives is paid by its next turn, so no dot is owed more than a direct turn and a
-  top-up (the simulated panel counts it: `SimPanel::owed_most`).
-- **A picture that is drawn again at every look comes to rest.** It did not: every tile
-  drawn in counted as a change, so a canvas that is cleared and drawn each time was never
-  cleaned. The picture is at rest when nothing of it has gone to the panel for a while.
-- **A grey mode that drives only what changes** (`Panel::cleans_unchanged`, which a panel
-  may answer no to) is not sent a clean-up of what has not changed: it turned nothing and
-  took a place in the driver.
-- `ghost::fit` finds what a top-up keeps too; `Profile::of_frames` makes a profile from the
-  frames a driver says its modes take.
+- **Backends for real devices.** The crate has none of its own; the one that exists is
+  `tusche-rosie` in [rosie-sdk](https://github.com/tahuffman1s/rosie-sdk), over eros's
+  driver. [docs/backends.md](docs/backends.md) says how one is written.
+- **A panel that was measured.** The count of shadows (`ghost`) has only been held against
+  the simulated panel, whose ink is of the same form as the count: that shows the
+  bookkeeping is right, not that real ink behaves so. Its weights are careful guesses
+  until fitted to what a panel leaves (`ghost::fit`).
+- **A driver with a top-up.** `Mode::TopUp` is the one kind of update no driver has yet;
+  [docs/top-up.md](docs/top-up.md) says what one must do for it.
+- Colour, and panels without greys.
 
-`examples/sixty.rs` films and measures it (`TUSCHE_RUSHED=6 cargo run --release --example
-sixty -- --measure`, an ink that leaves more of a dot turned round on its way; quick
-movement, sixty looks a second, shadows in parts of 255 a dot):
+What the shadows cost, on the simulated panel (`TUSCHE_RUSHED=6 cargo run --release
+--example sixty -- --measure`, an ink that leaves more of a dot turned round on its way;
+quick movement, sixty looks a second, shadows in parts of 255 a dot):
 
 | | shadows | from the picture | dots turned |
 |---|---|---|---|
@@ -120,55 +114,23 @@ movement, sixty looks a second, shadows in parts of 255 a dot):
 | the same on a panel with a direct mode | 1.3 | 4.4% | 0.64 million |
 | the same, topped up | 0.6 | 4.4% | 0.53 million |
 
-So what takes the shadows away is not turning a dot round on its way; a top-up halves what
+What takes the shadows away is not turning a dot round on its way; a top-up halves what
 is left. On an ink that leaves no more of a dot turned round (the example as it comes),
-tile by tile is as clean as the rest and nearest the picture. All of this is the simulated
-panel: what a real one leaves is to be measured (`ghost::fit`).
+tile by tile is as clean as the rest and nearest the picture.
 
-Also new, and changing nothing that is drawn or sent (the same dots, tiles and updates,
-compared over 56 ways of presenting and 6 of drawing):
+`cargo bench` times what runs at every look (drawing, a flush in three ways of
+presenting, painting, gathering tiles), for comparing before and after a change.
 
-- Drawing is about three times as fast (`examples/sixty.rs`'s picture: 290 to 103 millionths
-  of a second a look). A run of dots is compared and written whole, not tile by tile, and
-  a tile that is noted as changed already is not looked at again.
-- A flush asks for no memory once its buffers have grown to the picture
-  (`tests/alloc.rs` counts). Without a presenter: `tiles::rects_into`, `Sender::step_into`.
-- The shadows are counted only on the dots that change (`Ghost::row`).
-- Dot by dot keeps two bytes a dot where it kept eight.
-
-To move to 0.4: `Mode` may have more kinds in time (`#[non_exhaustive]`), so a `match` over
-it needs an arm for the rest; `Weights`, `sim::Ink`, `Options` and `Recorder` have a new
-field each (nothing to do where they are made with `..Default::default()`); and
-`Rest::still_ms` counts from when a tile last went to the panel, not from when one was
-last marked.
-
-New in 0.3.1: where the panel has `Mode::Direct`, what leaves the greys goes in it too. It
-went in `Mode::Mono`, so the first change of a picture that had come to rest took three
-times as long as the next. A `Panel` that says it has the direct mode must drive a dot from
-a grey in it.
-
-New in 0.3: cleaning by the shadows foreseen (`Rest::foresee`) and tile by tile
-(`Rest::each_tile`: a tile that stands is cleaned while the rest of the picture moves). The
-count is kept in parts of the way from black to white, so it means the same on any panel.
-It has been tried only on the simulated panel, whose ink can now be set (`sim::Ink`): there
-it follows what the panel has on four inks unlike each other, and `ghost::fit` finds an
-ink's numbers from what one game left. The simulated ink is of the same form as the count,
-so this shows that the bookkeeping is right, not that real ink behaves so.
-
-New in 0.2: `Mode::Direct`, for a panel whose driver can drive a dot straight to where it
-should be and keep count of what it is owed (eros's e-ink driver has such a mode,
-`EROS_WF_DIRECT`). A panel says whether it has the mode now (`Panel::supports`), and a
-`Presenter` uses it for what moves whenever it does and the quick mode whenever it does
-not, asked again at every flush (`Options::direct`, on by default). `Mode` has a new
-variant, so a `match` over it needs a new arm: show it as `Quick` where there is no such
-mode.
+Rust 1.87 or newer for the crate itself; a feature that brings a dependency in needs what
+that needs.
 
 Features: `std` (on unless turned off; without it the crate needs only `alloc` and builds
 for microcontrollers, less outline fonts, packed fonts and the making of blue noise),
 `truetype`, `gzip` (PSF fonts packed with gzip), `embedded-graphics`.
 
-Every push to `main` is checked (format, lints, tests with and without features, a build
-without the standard library). A push that raises the version in `Cargo.toml` is tagged
+Every push to `main` is checked (format, lints as errors, tests with and without
+features, a build without the standard library and one with the oldest Rust the crate
+says it needs). A push that raises the version in `Cargo.toml` is tagged
 `v<version>` with a release of that name.
 
 Licence: AGPL-3.0-or-later.

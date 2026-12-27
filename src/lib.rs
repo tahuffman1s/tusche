@@ -66,7 +66,7 @@ pub use font::Font;
 pub use ghost::{Ghost, Weights};
 pub use pace::{Leave, Out, Pace, Sender};
 pub use paint::{paint, paint_levels, Target, View};
-pub use panel::{Frame, Full, Mode, Panel, Profile, Recorder, Rect, Update};
+pub use panel::{Frame, Mode, Panel, Profile, Recorder, Rect, Refused, Update};
 pub use pattern::Pattern;
 pub use present::Presenter;
 pub use sim::SimPanel;

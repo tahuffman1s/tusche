@@ -26,7 +26,7 @@
 //! - **Some drivers cannot turn a dot round.** With [`SimPanel::without_turning`] a dot
 //!   asked to turn again on its way arrives first.
 //! - **The driver holds only so many updates.** More than [`Profile::max_updates`] on
-//!   their way, and the panel is [`Full`].
+//!   their way, and the panel is full ([`Refused::Full`]).
 //!
 //! Time is passed in ([`SimPanel::at`]). [`SimPanel::view`] is what an eye would see at
 //! a moment.
@@ -36,7 +36,7 @@ use crate::prelude::*;
 
 use alloc::collections::VecDeque;
 
-use crate::panel::{Frame, Full, Mode, Panel, Profile, Update};
+use crate::panel::{Frame, Mode, Panel, Profile, Refused, Update};
 
 /// How much of a quick turn is left undone, of 255, and the most that builds up.
 const SHADOW: i16 = 10;
@@ -445,10 +445,10 @@ impl SimPanel {
 }
 
 impl Panel for SimPanel {
-    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Full> {
+    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Refused> {
         if self.in_flight() + updates.len() > self.profile.max_updates {
             self.wear.refused += 1;
-            return Err(Full);
+            return Err(Refused::Full);
         }
         let (now, p) = (self.now, self.profile);
         let (quick, grey) = (p.quick_ms as u16, p.grey_ms as u16);
@@ -466,13 +466,13 @@ impl Panel for SimPanel {
             };
             let takes = match mode {
                 Mode::Quick => quick,
-                Mode::Direct => p.direct_ms() as u16,
+                Mode::Direct => p.direct_ms as u16,
                 Mode::Quick4 => quick + quick / 4,
                 Mode::Mono => quick + quick / 2,
                 Mode::Grey => grey,
                 Mode::Flash => grey + grey / 3,
                 Mode::TopUp if !self.top_up => continue,
-                Mode::TopUp => p.top_up_ms() as u16,
+                Mode::TopUp => p.top_up_ms as u16,
             };
             for y in r.y as usize..r.bottom() as usize {
                 for x in r.x as usize..r.right() as usize {
@@ -535,7 +535,7 @@ mod tests {
     fn the_direct_mode_takes_half_the_time_and_drives_from_greys() {
         let (p, mut c) = setup();
         let mut p = p.with_direct();
-        assert!(p.supports(Mode::Direct) && Profile::default().direct_ms() == 60);
+        assert!(p.supports(Mode::Direct) && Profile::default().direct_ms == 60);
         c.fill(Ink::Black);
         p.at(0).present(&c.frame(), &all(Mode::Direct)).unwrap();
         // Half way after 30 ms, there after 60 (a shadow apart), where quick needs 120.
@@ -668,7 +668,7 @@ mod tests {
             .collect();
         c.fill(Ink::Black);
         p.at(0).present(&c.frame(), &many).unwrap();
-        assert_eq!(p.present(&c.frame(), &many), Err(Full));
+        assert_eq!(p.present(&c.frame(), &many), Err(Refused::Full));
         assert_eq!((p.in_flight(), p.wear().refused), (40, 1));
         assert!(
             p.at(120).present(&c.frame(), &many).is_ok(),

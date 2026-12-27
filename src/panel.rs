@@ -1,8 +1,8 @@
 //! What a panel is to Tusche.
 //!
 //! Tusche does not talk to a device. A program gives it a [`Panel`]: something that takes
-//! a picture and a list of rectangles to show, each in a [`Mode`], and may say that it is
-//! [`Full`]. A [`Profile`] describes the panel's limits; [`Pace`](crate::pace::Pace) can be
+//! a picture and a list of rectangles to show, each in a [`Mode`], and may say that it
+//! takes no more now, or that it failed ([`Refused`]). A [`Profile`] describes the panel's limits; [`Pace`](crate::pace::Pace) can be
 //! made from one.
 
 #[allow(unused_imports)]
@@ -106,13 +106,36 @@ pub struct Frame<'a> {
     pub height: usize,
 }
 
-/// The panel takes no more updates now: the same again a moment later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Full;
+/// Why a panel did not take a call.
+///
+/// The two are told apart because they ask for different things: a panel that is full
+/// takes the same a moment later, and a [`Presenter`](crate::Presenter) sends it again by
+/// itself; one that failed may never take it, and the program is told
+/// ([`Flush::Failed`](crate::present::Flush::Failed)) so that it can stop asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Refused {
+    /// The panel takes no more updates now: the same again a moment later.
+    Full,
+    /// The panel could not show it, and not for want of room: no power, too cold, a
+    /// fault of the device. What it was is the panel's own to keep and to say.
+    Failed,
+}
+
+impl core::fmt::Display for Refused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Refused::Full => "the panel takes no more updates now",
+            Refused::Failed => "the panel could not show the update",
+        })
+    }
+}
+
+impl core::error::Error for Refused {}
 
 pub trait Panel {
     /// Show `updates` of `frame`, all of them or none.
-    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Full>;
+    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Refused>;
 
     /// Whether the panel has this mode, now: it can change while a program runs (a
     /// panel may have its direct mode only when it is warm enough), so ask when it
@@ -132,7 +155,12 @@ pub trait Panel {
     }
 }
 
-/// A panel's limits.
+/// A panel's limits: how much its driver holds, and how long each of its modes takes.
+///
+/// The times change with the panel's warmth (a cold panel is slower), so a program that
+/// runs long asks its driver again now and then, makes a new profile and gives what is
+/// made of it to its presenter ([`Presenter::set_pace`](crate::Presenter::set_pace),
+/// [`Presenter::set_options`](crate::Presenter::set_options)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
     /// Updates the driver holds at once before it refuses more.
@@ -141,47 +169,94 @@ pub struct Profile {
     pub quick_ms: u64,
     /// How long the grey mode takes (ms).
     pub grey_ms: u64,
+    /// How long [`Mode::Direct`] takes to turn a dot (ms). Half the quick mode's time
+    /// where the driver says nothing else ([`Profile::new`]).
+    pub direct_ms: u64,
+    /// How long [`Mode::TopUp`] drives a dot (ms). A quarter of the quick mode's time
+    /// where the driver says nothing else ([`Profile::new`]).
+    pub top_up_ms: u64,
 }
 
 impl Profile {
+    /// A profile from the times of the quick and the grey mode (ms). The direct mode is
+    /// taken to be half the quick one and a top-up a quarter, which is what they are on
+    /// the simulated panel; a driver that knows better says so
+    /// ([`with_direct_ms`](Profile::with_direct_ms),
+    /// [`with_top_up_ms`](Profile::with_top_up_ms)).
+    ///
+    /// ```
+    /// let p = tusche::Profile::new(64, 120, 450);
+    /// assert_eq!((p.direct_ms, p.top_up_ms), (60, 30));
+    /// ```
+    pub const fn new(max_updates: usize, quick_ms: u64, grey_ms: u64) -> Profile {
+        Profile {
+            max_updates,
+            quick_ms,
+            grey_ms,
+            direct_ms: quick_ms / 2,
+            top_up_ms: quick_ms / 4,
+        }
+    }
+
+    /// How long a number of the panel's frames takes (ms), at so many frames a second.
+    pub const fn frames_ms(frame_rate: u32, frames: u32) -> u64 {
+        let rate = if frame_rate == 0 { 1 } else { frame_rate };
+        frames as u64 * 1000 / rate as u64
+    }
+
     /// A profile from what a driver says of itself: how many frames a second the panel
     /// is driven at, how many frames its quick and its grey mode take now (they grow as
     /// the panel cools, so ask again when it matters), and how many updates it holds.
     /// (eros's driver gives these as `frame_rate` and `frames[8]`, `frames[3]` of
-    /// `EROS_IOC_INFO`: at 25 degrees 85, 36 and 60, so 423 and 705 ms.)
+    /// `EROS_IOC_INFO`: at 25 degrees 85, 36 and 60, so 423 and 705 ms.) The direct mode
+    /// and the top-up are taken as in [`Profile::new`]; where the driver gives their
+    /// frames too, say them ([`with_direct_frames`](Profile::with_direct_frames),
+    /// [`with_top_up_frames`](Profile::with_top_up_frames)).
     ///
     /// ```
-    /// let p = tusche::Profile::of_frames(85, 36, 60, 64);
-    /// assert_eq!((p.quick_ms, p.direct_ms(), p.grey_ms, p.max_updates), (423, 211, 705, 64));
+    /// use tusche::Profile;
+    /// let p = Profile::of_frames(85, 36, 60, 64);
+    /// assert_eq!((p.quick_ms, p.direct_ms, p.grey_ms, p.max_updates), (423, 211, 705, 64));
+    /// // eros's direct mode is 18 frames and its top-up would be 12: a third of the quick
+    /// // mode, not the quarter that is guessed.
+    /// let p = p.with_direct_frames(85, 18).with_top_up_frames(85, 12);
+    /// assert_eq!((p.direct_ms, p.top_up_ms), (211, 141));
     /// ```
-    pub fn of_frames(frame_rate: u32, quick: u32, grey: u32, max_updates: usize) -> Profile {
-        let ms = |frames: u32| frames as u64 * 1000 / frame_rate.max(1) as u64;
-        Profile {
+    pub const fn of_frames(frame_rate: u32, quick: u32, grey: u32, max_updates: usize) -> Profile {
+        Profile::new(
             max_updates,
-            quick_ms: ms(quick),
-            grey_ms: ms(grey),
-        }
+            Profile::frames_ms(frame_rate, quick),
+            Profile::frames_ms(frame_rate, grey),
+        )
     }
 
-    /// How long [`Mode::Direct`] takes to turn a dot (ms): half the quick mode's time.
-    pub fn direct_ms(&self) -> u64 {
-        self.quick_ms / 2
+    /// The same with a direct mode that takes this long (ms).
+    pub const fn with_direct_ms(mut self, ms: u64) -> Profile {
+        self.direct_ms = ms;
+        self
     }
 
-    /// How long [`Mode::TopUp`] drives a dot (ms): a quarter of the quick mode's time.
-    pub fn top_up_ms(&self) -> u64 {
-        self.quick_ms / 4
+    /// The same with a top-up that takes this long (ms).
+    pub const fn with_top_up_ms(mut self, ms: u64) -> Profile {
+        self.top_up_ms = ms;
+        self
+    }
+
+    /// The same with a direct mode of so many frames, as the driver gives them.
+    pub const fn with_direct_frames(self, frame_rate: u32, frames: u32) -> Profile {
+        self.with_direct_ms(Profile::frames_ms(frame_rate, frames))
+    }
+
+    /// The same with a top-up of so many frames, as the driver gives them.
+    pub const fn with_top_up_frames(self, frame_rate: u32, frames: u32) -> Profile {
+        self.with_top_up_ms(Profile::frames_ms(frame_rate, frames))
     }
 }
 
 impl Default for Profile {
     /// A common electrophoretic panel behind a driver that queues 64 updates.
     fn default() -> Profile {
-        Profile {
-            max_updates: 64,
-            quick_ms: 120,
-            grey_ms: 450,
-        }
+        Profile::new(64, 120, 450)
     }
 }
 
@@ -195,6 +270,9 @@ pub struct Recorder {
     pub screen: Vec<u8>,
     /// While set, the panel is full: calls are refused (and counted).
     pub full: bool,
+    /// While set, the panel fails: calls are refused with [`Refused::Failed`] (and
+    /// counted).
+    pub failing: bool,
     pub refused: usize,
     /// Whether it says it has [`Mode::Direct`].
     pub direct: bool,
@@ -213,10 +291,14 @@ impl Recorder {
 }
 
 impl Panel for Recorder {
-    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Full> {
-        if self.full {
+    fn present(&mut self, frame: &Frame, updates: &[Update]) -> Result<(), Refused> {
+        if self.full || self.failing {
             self.refused += 1;
-            return Err(Full);
+            return Err(if self.failing {
+                Refused::Failed
+            } else {
+                Refused::Full
+            });
         }
         self.calls.push(updates.to_vec());
         self.screen.clear();

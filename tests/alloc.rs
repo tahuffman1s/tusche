@@ -4,7 +4,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use tusche::present::{BySpeed, Foresee, Options, Rest, TopUp};
-use tusche::{Canvas, Frame, Full, Ink, Mode, Pace, Panel, Presenter, Profile, Rect, Update};
+use tusche::{Canvas, Frame, Ink, Mode, Pace, Panel, Presenter, Profile, Rect, Refused, Update};
 
 struct Counting;
 
@@ -33,7 +33,7 @@ static COUNTING: Counting = Counting;
 struct Takes;
 
 impl Panel for Takes {
-    fn present(&mut self, _: &Frame, _: &[Update]) -> Result<(), Full> {
+    fn present(&mut self, _: &Frame, _: &[Update]) -> Result<(), Refused> {
         Ok(())
     }
 

@@ -1,0 +1,39 @@
+# The readers of font files, for `cargo fuzz` (cargo install cargo-fuzz; needs a nightly
+# toolchain): cargo +nightly fuzz run bdf, psf or ttf. What it finds goes into
+# tests/mangled.rs as a case of its own once it is mended.
+[package]
+name = "tusche-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tusche = { path = "..", features = ["truetype", "gzip"] }
+
+# Not a part of any workspace the crate may be put in.
+[workspace]
+
+[[bin]]
+name = "bdf"
+path = "fuzz_targets/bdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "psf"
+path = "fuzz_targets/psf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ttf"
+path = "fuzz_targets/ttf.rs"
+test = false
+doc = false
+bench = false

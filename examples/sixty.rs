@@ -198,7 +198,7 @@ fn main() {
         top_up: Some(TopUp {
             weights,
             turn_ms: profile.quick_ms,
-            takes_ms: profile.top_up_ms(),
+            takes_ms: profile.top_up_ms,
             moving: true,
             ..TopUp::default()
         }),

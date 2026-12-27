@@ -563,8 +563,9 @@ impl Canvas {
                 xs.push(p.0 + ((2 * n + d).div_euclid(2 * d)) as i32);
             }
             xs.sort_unstable();
-            for pair in xs.chunks_exact(2) {
-                self.span(y, pair[0], pair[1], ink);
+            let mut ends = xs.iter();
+            while let (Some(&from), Some(&to)) = (ends.next(), ends.next()) {
+                self.span(y, from, to, ink);
             }
         }
     }

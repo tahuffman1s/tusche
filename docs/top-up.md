@@ -28,8 +28,11 @@ was left short, is driven a few frames further the way it went.
    count of it as it does for `Mode::Direct`, and pays it when the dot next turns (that
    turn is as much longer) or is shown in greys. A dot's net drive is then never more than
    one direct turn and one top-up.
-5. **It is short.** Tusche counts an update in flight for `TopUp::takes_ms` and, dot by dot,
-   asks no dot it drives to turn for that long.
+5. **It is short.** The panel's profile says how long (`Profile::top_up_ms`, which a
+   driver that gives the frames of its modes fills with `Profile::with_top_up_frames`;
+   `Options::with_profile` carries it into the presenter). Tusche counts an update in
+   flight for that long (`TopUp::takes_ms`) and, dot by dot, asks no dot it drives to turn
+   meanwhile.
 
 The simulated panel (`sim`) does exactly this, and counts what each dot is owed
 (`SimPanel::owed_most`, `owed_longest`). Tusche's own count of shadows (`ghost`) follows

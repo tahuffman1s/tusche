@@ -15,18 +15,45 @@ jobs:
           components: rustfmt, clippy
           targets: thumbv7em-none-eabihf
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --all-features
+      # A lint is an error here: what is let through is let through by name, in the code.
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features -- -D warnings
       - run: cargo test
       - run: cargo test --all-features
       - run: cargo test --no-default-features
       # Without the standard library, for a microcontroller.
       - run: cargo build --no-default-features --target thumbv7em-none-eabihf
+      # The documentation builds without a warning (a link that leads nowhere is one).
+      - run: cargo doc --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # What runs at every look still builds and runs. Its times are printed and not
+      # held against anything: a shared machine's times say little.
+      - run: cargo bench --bench looks
+      # The readers of font files as cargo fuzz would build them.
+      - run: cargo check --manifest-path fuzz/Cargo.toml
+
+  # The oldest Rust the crate says it needs (rust-version in Cargo.toml) builds it, with
+  # and without the standard library. Only the crate itself: the optional dependencies
+  # say what they need themselves.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which Rust
+        id: rust
+        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >>"$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - run: cargo check --lib
+      - run: cargo check --lib --no-default-features
 
   # A push to main whose version (in Cargo.toml) has no tag yet is tagged v<version> on
   # the commit that was tested, with a release of that name. To cut a release, raise the
   # version.
   tag:
-    needs: test
+    needs: [test, msrv]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -43,7 +70,14 @@ jobs:
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
             echo "$tag is there already: nothing to tag."
           else
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Tusche $version" --generate-notes
+            # The notes are the version's part of CHANGELOG.md, where it has one.
+            awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md >notes.md
+            if [ -s notes.md ]; then
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --title "Tusche $version" --notes-file notes.md
+            else
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --title "Tusche $version" --generate-notes
+            fi
             echo "Tagged $tag at $GITHUB_SHA."
           fi
