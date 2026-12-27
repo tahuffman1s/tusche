@@ -1,9 +1,11 @@
-//! Sixty looks a second, three ways, side by side on three simulated panels, as a film:
-//! raw grey frames on standard output, sixty a second.
+//! Sixty looks a second, several ways, side by side on simulated panels, as a film: raw
+//! grey frames on standard output, sixty a second.
 //!
 //! ```text
-//! cargo run --release --example sixty | ffmpeg -f rawvideo -pix_fmt gray -s 1650x520 \
+//! cargo run --release --example sixty | ffmpeg -f rawvideo -pix_fmt gray -s 2470x520 \
 //!     -r 60 -i - -pix_fmt yuv420p sixty.mp4
+//! cargo run --release --example sixty -- --measure      # the numbers only
+//! TUSCHE_RUSHED=6 cargo run --release --example sixty -- --measure
 //! ```
 //!
 //! The same picture moves on all three. The first panel has it as the programs have had
@@ -13,15 +15,23 @@
 //! ([`Options::per_dot`](tusche::present::Options)): each dot is asked to turn only when
 //! it has arrived. Under each: how far the panel is from the picture as it should be at
 //! that moment, on average. The second half is the same, four times slower.
+//!
+//! The last two panels have a direct mode and a top-up ([`Mode::Direct`](tusche::Mode),
+//! [`Mode::TopUp`](tusche::Mode)): the picture goes by its speed on both, and on the last
+//! what was left short is topped up, what still moves too. With `--measure` the shadows
+//! each way leaves are printed (what the dots are off, of 255, on average) and the most
+//! a dot is owed. `TUSCHE_RUSHED` sets how much more the ink leaves of a dot that is
+//! turned round on its way (0 as it comes): there the ways differ most.
 
 use std::io::Write;
 
-use tusche::present::{BySpeed, Options, Presenter};
+use tusche::ghost::Weights;
+use tusche::present::{BySpeed, Options, Presenter, TopUp};
 use tusche::{Canvas, Font, Ink, Leave, Pace, Profile, Rect, SimPanel, Style};
 
 const SIDE: usize = 400;
 const TILE: u32 = 20;
-const W: usize = 1650;
+const W: usize = 10 + 6 * 410;
 const H: usize = 520;
 /// A tick of the film's clock: a 240th of a second, in millionths.
 const TICK: u64 = 1_000_000 / 240;
@@ -94,10 +104,19 @@ struct Way {
     /// The same for the share of dots that are far from what they should be (more than
     /// a third of the way from black to white): what an eye reads as wrong or blurred.
     far: f64,
+    /// The same for the shadows on the panel: what its dots are off, of 255.
+    shadows: f64,
 }
 
 impl Way {
-    fn new(name: &'static str, note: &'static str, every: u64, pace: Pace, opts: Options) -> Way {
+    fn new(
+        name: &'static str,
+        note: &'static str,
+        every: u64,
+        pace: Pace,
+        opts: Options,
+        ink: tusche::sim::Ink,
+    ) -> Way {
         let area = Rect::new(0, 0, SIDE as u32, SIDE as u32);
         let mut canvas = Canvas::new(SIDE, SIDE);
         canvas.set_tiles(area, TILE);
@@ -115,9 +134,11 @@ impl Way {
                 SimPanel::new(SIDE, SIDE, Profile::default()).without_turning()
             } else {
                 SimPanel::new(SIDE, SIDE, Profile::default())
-            },
+            }
+            .with_ink(ink),
             wrong: (0.0, 0),
             far: 0.0,
+            shadows: 0.0,
         }
     }
 }
@@ -149,6 +170,40 @@ fn main() {
         per_dot: Some(profile.quick_ms),
         ..Options::default()
     };
+    // The ink: as it comes, or leaving more of a dot turned round on its way.
+    let ink = tusche::sim::Ink {
+        rushed: std::env::var("TUSCHE_RUSHED")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        ..tusche::sim::Ink::default()
+    };
+    // What the count of shadows goes by: the ink's own numbers, as a panel that was
+    // measured (`tusche::ghost::fit`) would have them.
+    let weights = Weights {
+        turn: ink.shadow,
+        rushed: ink.rushed,
+        most: ink.most,
+        grey_keeps: ink.grey_keeps,
+        top_up_keeps: ink.top_up_keeps,
+    };
+    let held = Options {
+        by_speed: Some(BySpeed {
+            dot_ms: profile.quick_ms,
+            turn_percent: 0,
+        }),
+        ..Options::default()
+    };
+    let topped = Options {
+        top_up: Some(TopUp {
+            weights,
+            turn_ms: profile.quick_ms,
+            takes_ms: profile.top_up_ms(),
+            moving: true,
+            ..TopUp::default()
+        }),
+        ..held
+    };
     let mut ways = [
         Way::new(
             "25 A SECOND, TILE BY TILE",
@@ -156,6 +211,7 @@ fn main() {
             240 * 40 / 1000 + 1,
             steady,
             Options::default(),
+            ink,
         ),
         Way::new(
             "60 A SECOND, TILE BY TILE",
@@ -163,6 +219,7 @@ fn main() {
             4,
             fast,
             Options::default(),
+            ink,
         ),
         Way::new(
             "60 A SECOND, DOT BY DOT",
@@ -170,6 +227,7 @@ fn main() {
             4,
             fast,
             per_dot,
+            ink,
         ),
         Way::new(
             "60 A SECOND, BY ITS SPEED",
@@ -177,8 +235,29 @@ fn main() {
             4,
             fast,
             by_speed,
+            ink,
+        ),
+        Way::new(
+            "BY ITS SPEED, DIRECT",
+            "A DOT DRIVEN STRAIGHT THERE, NONE TURNED ROUND",
+            4,
+            fast,
+            held,
+            ink,
+        ),
+        Way::new(
+            "THE SAME, TOPPED UP",
+            "WHAT WAS LEFT SHORT IS DRIVEN A LITTLE FURTHER",
+            4,
+            fast,
+            topped,
+            ink,
         ),
     ];
+    for w in &mut ways[4..] {
+        w.panel.set_direct(true);
+    }
+    ways[5].panel.set_top_up(true);
     let measure = std::env::args().any(|a| a == "--measure");
     let mut want = Canvas::new(SIDE, SIDE);
     let mut page = Canvas::new(W, H);
@@ -198,7 +277,7 @@ fn main() {
             part += 1;
             part_end += parts[part].0;
             ways.iter_mut()
-                .for_each(|w| (w.wrong, w.far) = ((0.0, 0), 0.0));
+                .for_each(|w| (w.wrong, w.far, w.shadows) = ((0.0, 0), 0.0, 0.0));
         }
         let (_, speed, slowed, head) = parts[part];
         // The picture's own time goes at the part's speed.
@@ -242,6 +321,10 @@ fn main() {
                 .count() as f64
                 / view.len() as f64;
             w.wrong.1 += 1;
+            w.shadows +=
+                w.panel
+                    .shadows_in(Rect::new(0, 0, SIDE as u32, SIDE as u32)) as f64
+                    / view.len() as f64;
             for row in 0..SIDE {
                 frame[(y0 + row) * W + x0..(y0 + row) * W + x0 + SIDE]
                     .copy_from_slice(&view[row * SIDE..(row + 1) * SIDE]);
@@ -288,14 +371,17 @@ fn report(ways: &[Way], part: &str) {
     for w in ways {
         let (s, wear) = (w.show.stats(), w.panel.wear());
         eprintln!(
-            "  {:<28} wrong {:4.1}%  far off {:4.1}%  calls so far {:>4} ({} refused)  dots turned {:>7}  turned round {:>7}",
+            "  {:<28} wrong {:4.1}%  far off {:4.1}%  shadows {:5.2}  calls so far {:>4} ({} refused)  dots turned {:>7}  turned round {:>7}  topped up {:>6}  owed at most {:>3} ms",
             w.name,
             100.0 * w.wrong.0 / w.wrong.1.max(1) as f64,
             100.0 * w.far / w.wrong.1.max(1) as f64,
+            w.shadows / w.wrong.1.max(1) as f64,
             s.presents,
             s.refused,
             wear.quick_turns,
-            wear.turned_round
+            wear.turned_round,
+            wear.top_ups,
+            w.panel.owed_most()
         );
     }
 }

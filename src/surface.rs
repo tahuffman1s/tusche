@@ -313,13 +313,17 @@ mod tests {
         );
         assert!(d.dots().iter().all(|p| *p == 85 || *p == 170));
         d.set_levels(2);
-        d.set_pattern(Pattern::blue(16, 1));
-        d.look(&vec![128u8; W * H], &mut out);
-        out.clone().into_iter().for_each(|i| {
-            d.draw(i);
-        });
-        let black = d.dots().iter().filter(|p| **p == 0).count();
-        assert!(black.abs_diff(800 * 500 / 2) < 4000, "{black}");
+        // Another pattern (blue noise is made with the standard library).
+        #[cfg(feature = "std")]
+        {
+            d.set_pattern(Pattern::blue(16, 1));
+            d.look(&vec![128u8; W * H], &mut out);
+            out.clone().into_iter().for_each(|i| {
+                d.draw(i);
+            });
+            let black = d.dots().iter().filter(|p| **p == 0).count();
+            assert!(black.abs_diff(800 * 500 / 2) < 4000, "{black}");
+        }
     }
 
     #[test]

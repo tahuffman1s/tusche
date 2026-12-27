@@ -333,7 +333,7 @@ fn what_moves_is_topped_up_behind_it_where_the_panel_can() {
     // A panel without the mode is never sent it.
     assert_eq!((stats_without.topped, wear_without.top_ups), (0, 0));
     assert!(stats.topped > 0 && wear.top_ups > 0);
-    assert!(with * 3 < without, "{with} against {without}");
+    assert!(with * 2 < without, "{with} against {without}");
     // And what is foreseen goes on following what the panel has.
     assert!(
         foreseen.abs_diff(with) * 10 <= with.max(1),
@@ -341,4 +341,103 @@ fn what_moves_is_topped_up_behind_it_where_the_panel_can() {
     );
     // No dot was turned for it: the panel turned as many as without.
     assert_eq!(wear.quick_turns, wear_without.quick_turns);
+    // And it went in the calls that were made anyway.
+    assert_eq!(stats.presents, stats_without.presents);
+}
+
+/// A game on a panel with a direct mode and a top-up, stopped in the middle: the panel,
+/// and what was foreseen on it.
+fn topped(ink: Ink, weights: Weights, moving: bool) -> (SimPanel, Presenter) {
+    let profile = Profile::default();
+    let mut panel = SimPanel::new(W, H, profile)
+        .with_ink(ink)
+        .with_direct()
+        .with_top_up();
+    let mut c = Canvas::new(W, H);
+    c.set_tiles(AREA, TILE as u32);
+    c.fill(Paint::White);
+    c.take_damage(&mut Vec::new());
+    let mut p = Presenter::new(
+        AREA,
+        TILE as u32,
+        Pace::looks(&profile, 60),
+        Options {
+            top_up: Some(TopUp {
+                weights,
+                moving,
+                ..TopUp::default()
+            }),
+            ..Options::default()
+        },
+    );
+    p.redrawn_quick(&c.frame());
+    for k in 0..600u64 {
+        let now = k * 16;
+        let x = (k * 3 % 240) as i32;
+        let x = if x > 120 { 240 - x } else { x };
+        c.rect(Rect::new(0, 0, W as u32, 40), Paint::White);
+        c.rect(Rect::new(x, 8, 24, 24), Paint::Dots(100));
+        p.flush_canvas(now, panel.at(now), &mut c);
+    }
+    (panel, p)
+}
+
+#[test]
+fn a_dot_is_topped_up_once_a_turn_and_owed_no_more_than_a_turn_and_a_top_up() {
+    let ink = INKS[2];
+    let weights = Weights {
+        turn: ink.shadow,
+        rushed: ink.rushed,
+        most: ink.most,
+        grey_keeps: ink.grey_keeps,
+        top_up_keeps: ink.top_up_keeps,
+    };
+    let profile = Profile::default();
+    let most = profile.direct_ms() + profile.top_up_ms();
+    for moving in [false, true] {
+        let (panel, p) = topped(ink, weights, moving);
+        let foreseen = p.ghost().map_or(0, |g| g.on(AREA));
+        let (there, wear) = (panel.shadows_in(AREA), panel.wear());
+        println!(
+            "moving {moving}: {} top-ups of {} turns, owed at most {} ms, {there} there, {foreseen} foreseen",
+            wear.top_ups,
+            wear.quick_turns,
+            panel.owed_most()
+        );
+        // Never more top-ups than turns: one a turn at the most.
+        assert!(wear.top_ups > 0 && wear.top_ups <= wear.quick_turns);
+        assert!(panel.owed_most() <= most, "{}", panel.owed_most());
+        assert!(
+            foreseen.abs_diff(there) * 10 <= there.max(1),
+            "{foreseen} foreseen, {there} there"
+        );
+    }
+    // Topping up what still moves leaves less.
+    let (standing, moving) = (topped(ink, weights, false).0, topped(ink, weights, true).0);
+    assert!(moving.shadows_in(AREA) < standing.shadows_in(AREA));
+}
+
+#[test]
+fn what_a_top_up_keeps_is_found_from_a_panel_that_was_topped_up() {
+    let ink = Ink {
+        top_up_keeps: 50,
+        ..INKS[0]
+    };
+    let own = Weights {
+        turn: ink.shadow,
+        rushed: ink.rushed,
+        most: ink.most,
+        grey_keeps: ink.grey_keeps,
+        top_up_keeps: ink.top_up_keeps,
+    };
+    // What the panel has, tile by tile; and what any weights say for the same game.
+    let (panel, _) = topped(ink, own, true);
+    let measured: Vec<u64> = tiles().map(|r| panel.shadows_in(r)).collect();
+    let found = ghost::fit(&measured, |w| {
+        let (_, p) = topped(ink, w, true);
+        let g = p.ghost().unwrap();
+        tiles().map(|r| g.on(r)).collect()
+    });
+    println!("found {found:?}");
+    assert_eq!(found.top_up_keeps, 50);
 }

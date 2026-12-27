@@ -50,8 +50,11 @@ impl Rect {
 }
 
 /// How a rectangle is driven. Panels name their modes differently (A2, DU, GL16, GC16
-/// and others); these are the kinds a moving picture needs.
+/// and others); these are the kinds a moving picture needs. There may be more in time: a
+/// `match` over them outside this crate needs an arm for the rest (show a mode a panel
+/// does not know as [`Mode::Quick`], and say so in [`Panel::supports`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Mode {
     /// The quickest: black and white, and only a dot that is black or white now is driven.
     /// For what moves.
@@ -80,7 +83,10 @@ pub enum Mode {
     /// further towards what it is, which takes away most of what the quick modes left it
     /// short. No dot changes and none is turned, so it takes a fraction of a quick turn
     /// ([`Profile::top_up_ms`]) and goes on while the rest of the picture moves. A dot
-    /// that is on its way, or other than the picture has it, is left alone. A panel
+    /// that is on its way, or other than the picture has it, is left alone, and so is
+    /// one that was topped up already since it last turned. What a top-up drives is
+    /// driven one way only: the panel must keep count of it as it does for
+    /// [`Mode::Direct`], and pay it when the dot next turns or is shown in greys. A panel
     /// without the mode does nothing with it.
     TopUp,
 }
@@ -115,6 +121,15 @@ pub trait Panel {
     fn supports(&self, mode: Mode) -> bool {
         !matches!(mode, Mode::Direct | Mode::TopUp)
     }
+
+    /// Whether a grey update ([`Mode::Grey`]) also drives a dot that is as asked, where
+    /// a quick mode left it short: that is what makes showing a picture once more in
+    /// greys take its shadows away. Many drivers drive only the dots that are asked to
+    /// change; one that says so here is not sent a grey update of what has not changed
+    /// (it would turn nothing and take a place in the driver for nothing).
+    fn cleans_unchanged(&self) -> bool {
+        true
+    }
 }
 
 /// A panel's limits.
@@ -129,6 +144,25 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// A profile from what a driver says of itself: how many frames a second the panel
+    /// is driven at, how many frames its quick and its grey mode take now (they grow as
+    /// the panel cools, so ask again when it matters), and how many updates it holds.
+    /// (eros's driver gives these as `frame_rate` and `frames[8]`, `frames[3]` of
+    /// `EROS_IOC_INFO`: at 25 degrees 85, 36 and 60, so 423 and 705 ms.)
+    ///
+    /// ```
+    /// let p = tusche::Profile::of_frames(85, 36, 60, 64);
+    /// assert_eq!((p.quick_ms, p.direct_ms(), p.grey_ms, p.max_updates), (423, 211, 705, 64));
+    /// ```
+    pub fn of_frames(frame_rate: u32, quick: u32, grey: u32, max_updates: usize) -> Profile {
+        let ms = |frames: u32| frames as u64 * 1000 / frame_rate.max(1) as u64;
+        Profile {
+            max_updates,
+            quick_ms: ms(quick),
+            grey_ms: ms(grey),
+        }
+    }
+
     /// How long [`Mode::Direct`] takes to turn a dot (ms): half the quick mode's time.
     pub fn direct_ms(&self) -> u64 {
         self.quick_ms / 2
@@ -166,6 +200,9 @@ pub struct Recorder {
     pub direct: bool,
     /// Whether it says it has [`Mode::TopUp`].
     pub top_up: bool,
+    /// Whether it says its grey mode drives only the dots that change
+    /// ([`Panel::cleans_unchanged`] is then false).
+    pub lazy_grey: bool,
 }
 
 impl Recorder {
@@ -193,5 +230,9 @@ impl Panel for Recorder {
             Mode::TopUp => self.top_up,
             _ => true,
         }
+    }
+
+    fn cleans_unchanged(&self) -> bool {
+        !self.lazy_grey
     }
 }

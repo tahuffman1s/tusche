@@ -31,8 +31,8 @@ way and the quick mode's shadows are part of the picture.
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
 | `present` | Also: what moves goes in the panel's direct mode while it has one, by itself; sixty looks a second, tile by tile, dot by dot or by how fast the picture moves; a quick mode of four greys. The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
 | `ghost` | Shadows foreseen: a count, dot by dot, of what the quick modes have left on the panel, so that a picture is cleaned only where a shadow would be seen. The same count says where a top-up is worth sending while the picture moves. Its weights are careful guesses until fitted to a panel (`ghost::fit`). |
-| `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a direct mode of half its time, a driver that fills up. For tests and measurements without a device. |
-| `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`, `TopUp`) and a `Profile` of a panel's limits. |
+| `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a direct mode of half its time, a top-up, what each dot is owed, a driver that fills up. For tests and measurements without a device. |
+| `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`, `TopUp`) and a `Profile` of a panel's limits, which can be made from what a driver says of its modes. |
 
 ![Shapes and letters drawn by the example](docs/shapes.png)
 
@@ -71,7 +71,7 @@ show.flush_canvas(now_ms, &mut panel, &mut canvas);
 ```
 
 `panel` is anything that is a `Panel`: one method that takes the screen and a list of
-rectangles, each in one of four modes. A program with a picture of its own (an emulator, a
+rectangles, each in a mode. A program with a picture of its own (an emulator, a
 3D view) gives it to a `Surface` and has the presenter ask for the tiles that are due
 (`Presenter::flush`).
 
@@ -87,35 +87,60 @@ presenter in the same way.
 
 ## Status
 
-0.3: the parts above, tested. Not yet here: backends for real devices.
+0.4: the parts above, tested. Not yet here: backends for real devices.
 
-Not yet released: a top-up (`Mode::TopUp`, `Options::top_up`), for the shadows that what
-moves leaves behind it while the picture goes on moving. A tile whose dots have arrived
-and on which a shadow is foreseen is driven a little further towards what it is; no dot
-changes, so it takes a quarter of a quick turn and nothing waits for it. A panel says
-whether it has the mode (`Panel::supports`); only the simulated panel has it so far
-(`SimPanel::with_top_up`), where sixty looks a second of `examples/sixty.rs` on an ink that
-leaves more of a dot turned round on its way keep a fifth of their shadows tile by tile
-(12.1 parts of 255 a dot down to 2.7, and 1.9 where the panel goes direct). No device's
-driver has such a mode yet, and what a real top-up takes away is not measured. `Mode` has a
-new variant, and `Weights`, `sim::Ink`, `Options` and `Recorder` a new field each.
+New in 0.4, for the shadows that what moves leaves behind it at sixty looks a second:
 
-Also not yet released, and changing nothing that is drawn or sent (the same dots, tiles
-and updates as before, compared over 56 ways of presenting and 6 of drawing):
+- **A top-up** (`Mode::TopUp`, `Options::top_up`). A tile whose dots have arrived and on
+  which a shadow is foreseen is driven a little further towards what it is, while the rest
+  of the picture goes on moving, in the same call as what goes out quick. With
+  `TopUp::moving`, a tile that keeps changing too. A panel says whether it has the mode
+  (`Panel::supports`); only the simulated panel has it so far (`SimPanel::with_top_up`).
+  What a driver must do for it, and how it would sit in eros's, is in
+  [docs/top-up.md](docs/top-up.md): a dot is topped up once between two turns, and what
+  that drives is paid by its next turn, so no dot is owed more than a direct turn and a
+  top-up (the simulated panel counts it: `SimPanel::owed_most`).
+- **A picture that is drawn again at every look comes to rest.** It did not: every tile
+  drawn in counted as a change, so a canvas that is cleared and drawn each time was never
+  cleaned. The picture is at rest when nothing of it has gone to the panel for a while.
+- **A grey mode that drives only what changes** (`Panel::cleans_unchanged`, which a panel
+  may answer no to) is not sent a clean-up of what has not changed: it turned nothing and
+  took a place in the driver.
+- `ghost::fit` finds what a top-up keeps too; `Profile::of_frames` makes a profile from the
+  frames a driver says its modes take.
+
+`examples/sixty.rs` films and measures it (`TUSCHE_RUSHED=6 cargo run --release --example
+sixty -- --measure`, an ink that leaves more of a dot turned round on its way; quick
+movement, sixty looks a second, shadows in parts of 255 a dot):
+
+| | shadows | from the picture | dots turned |
+|---|---|---|---|
+| tile by tile | 6.5 | 6.1% | 1.68 million |
+| by its speed (`BySpeed`: no dot on its way is turned) | 1.3 | 4.9% | 0.36 million |
+| the same on a panel with a direct mode | 1.3 | 4.4% | 0.64 million |
+| the same, topped up | 0.6 | 4.4% | 0.53 million |
+
+So what takes the shadows away is not turning a dot round on its way; a top-up halves what
+is left. On an ink that leaves no more of a dot turned round (the example as it comes),
+tile by tile is as clean as the rest and nearest the picture. All of this is the simulated
+panel: what a real one leaves is to be measured (`ghost::fit`).
+
+Also new, and changing nothing that is drawn or sent (the same dots, tiles and updates,
+compared over 56 ways of presenting and 6 of drawing):
 
 - Drawing is about three times as fast (`examples/sixty.rs`'s picture: 290 to 103 millionths
   of a second a look). A run of dots is compared and written whole, not tile by tile, and
   a tile that is noted as changed already is not looked at again.
 - A flush asks for no memory once its buffers have grown to the picture
   (`tests/alloc.rs` counts). Without a presenter: `tiles::rects_into`, `Sender::step_into`.
-- The shadows are counted only on the dots that change (`Ghost::row`): a flush that
-  foresees them takes a quarter less time.
+- The shadows are counted only on the dots that change (`Ghost::row`).
 - Dot by dot keeps two bytes a dot where it kept eight.
 
-Measured on the simulated panel with an ink that leaves more of a dot turned round on its
-way, sixty looks a second: by its speed (`BySpeed`, no dot on its way turned) with direct
-and a top-up leaves 0.8 parts of 255 a dot and is 4.1% from the picture for 1.2 million
-turns; tile by tile with the same leaves 1.9 and is 3.9% off for 3.3 million.
+To move to 0.4: `Mode` may have more kinds in time (`#[non_exhaustive]`), so a `match` over
+it needs an arm for the rest; `Weights`, `sim::Ink`, `Options` and `Recorder` have a new
+field each (nothing to do where they are made with `..Default::default()`); and
+`Rest::still_ms` counts from when a tile last went to the panel, not from when one was
+last marked.
 
 New in 0.3.1: where the panel has `Mode::Direct`, what leaves the greys goes in it too. It
 went in `Mode::Mono`, so the first change of a picture that had come to rest took three

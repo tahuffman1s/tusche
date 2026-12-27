@@ -15,7 +15,14 @@
 //!   away or a flash all of it.
 //! - **A top-up, on a panel that has one** ([`SimPanel::with_top_up`]): [`Mode::TopUp`]
 //!   drives a dot that is at rest and as asked a little further, in a quarter of the
-//!   quick mode's time, and takes most of its shadow away ([`Ink::top_up_keeps`]).
+//!   quick mode's time, and takes most of its shadow away ([`Ink::top_up_keeps`]). The
+//!   dot's next turn pays that back: it takes as much longer, and ends where it would
+//!   have without the top-up.
+//! - **What a dot is owed.** Most modes drive a dot as much one way as the other. The
+//!   direct mode and a top-up do not: what they drive one way only is owed
+//!   ([`SimPanel::owed_most`]) until the dot turns back or is shown in greys. A dot is
+//!   topped up once between two turns, so what it is owed is never more than one direct
+//!   turn and one top-up.
 //! - **Some drivers cannot turn a dot round.** With [`SimPanel::without_turning`] a dot
 //!   asked to turn again on its way arrives first.
 //! - **The driver holds only so many updates.** More than [`Profile::max_updates`] on
@@ -86,6 +93,12 @@ struct Dot {
     /// On a panel that cannot turn a dot round: what it was asked to be while on its
     /// way, to be started when it has arrived (what, in which mode, taking how long).
     then: Option<(u8, Mode, u16)>,
+    /// It was topped up since it last turned, for so long (ms; 0: it was not): not again
+    /// before it turns, and that turn pays it, taking as much longer.
+    topped: u16,
+    /// What it was driven one way only (ms; above 0 towards black), and since when.
+    owed: i16,
+    owed_since: u64,
 }
 
 impl Dot {
@@ -93,18 +106,29 @@ impl Dot {
     fn drive(&mut self, new: u8, mode: Mode, takes: u16, now: u64, wear: &mut Wear, ink: &Ink) {
         if mode == Mode::TopUp {
             // Only a dot that is as asked, at rest and short of where it should be.
-            if new != self.asked || self.shadow == 0 || now < self.start + self.takes as u64 {
+            if new != self.asked
+                || self.shadow == 0
+                || self.topped != 0
+                || now < self.start + self.takes as u64
+            {
                 return;
             }
-            let shadow = self.shadow * ink.top_up_keeps / 100;
+            if self.owed == 0 {
+                self.owed_since = now;
+            }
+            let towards = if new < 128 { 1 } else { -1 };
+            // It is driven nearer to where it should be; what it has been turned stays
+            // as it is, for the turn that pays this back to go on from.
+            let shown = self.shadow * ink.top_up_keeps / 100;
             *self = Dot {
                 from: self.to,
-                to: (new as i16 + shadow).clamp(0, 255) as u8,
+                to: (new as i16 + shown).clamp(0, 255) as u8,
                 start: now,
                 takes,
                 flash: false,
-                shadow,
                 then: None,
+                topped: takes.max(1),
+                owed: self.owed + towards * takes as i16,
                 ..*self
             };
             wear.top_ups += 1;
@@ -131,25 +155,43 @@ impl Dot {
         if rushed {
             wear.turned_round += 1;
         }
-        let left = ink.shadow + if rushed { ink.rushed } else { 0 };
+        // A dot turned while it is topped up was at rest but for that: it loses no more
+        // by it than a dot turned at rest.
+        let left = ink.shadow
+            + if rushed && self.topped == 0 {
+                ink.rushed
+            } else {
+                0
+            };
         // A quick turn leaves a little of what the dot was; a grey update takes most
         // of the shadows away, a flash all of them.
         let shadow = match mode {
             Mode::Quick | Mode::Direct | Mode::Quick4 | Mode::Mono => (self.shadow
                 + if new > self.asked { -left } else { left })
             .clamp(-ink.most, ink.most),
-            Mode::Grey => self.shadow * ink.grey_keeps / 100,
+            Mode::Grey => self.short(ink) * ink.grey_keeps / 100,
             Mode::Flash | Mode::TopUp => 0,
+        };
+        // The direct mode drives one way only: that is owed, unless the dot was owed
+        // the other way, which this turn pays. Every other mode pays what was owed.
+        let towards = if new < self.asked { 1 } else { -1 };
+        let owed = match mode {
+            Mode::Direct if self.owed * towards >= 0 => towards * takes as i16,
+            _ => 0,
         };
         *self = Dot {
             from: here,
             to: (new as i16 + shadow).clamp(0, 255) as u8,
             asked: new,
             start: now,
-            takes,
+            // A dot that was topped up is driven that much longer: the top-up is paid.
+            takes: takes + self.topped,
             flash: mode == Mode::Flash,
             shadow,
             then: None,
+            topped: 0,
+            owed,
+            owed_since: if self.owed == 0 { now } else { self.owed_since },
         };
         match mode {
             Mode::Direct => {
@@ -159,6 +201,16 @@ impl Dot {
             Mode::Quick | Mode::Quick4 | Mode::Mono => wear.quick_turns += 1,
             Mode::Grey | Mode::Flash => wear.grey_turns += 1,
             Mode::TopUp => {}
+        }
+    }
+
+    /// How far it is from what it was asked to be, once it has come to rest: what the
+    /// quick turns left, less what a top-up took away.
+    fn short(&self, ink: &Ink) -> i16 {
+        if self.topped != 0 {
+            self.shadow * ink.top_up_keeps / 100
+        } else {
+            self.shadow
         }
     }
 
@@ -284,10 +336,32 @@ impl SimPanel {
         let mut sum = 0;
         for y in r.y.max(0) as usize..(r.bottom().max(0) as usize).min(self.h) {
             for x in r.x.max(0) as usize..(r.right().max(0) as usize).min(self.w) {
-                sum += self.dots[y * self.w + x].shadow.unsigned_abs() as u64;
+                sum += self.dots[y * self.w + x].short(&self.ink).unsigned_abs() as u64;
             }
         }
         sum
+    }
+
+    /// The most a dot is owed now: what it was driven one way only (ms of drive).
+    pub fn owed_most(&self) -> u64 {
+        (self.dots.iter())
+            .map(|d| d.owed.unsigned_abs() as u64)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How long the dot that has been owed longest has been, at `now_ms` (ms).
+    pub fn owed_longest(&self, now_ms: u64) -> u64 {
+        (self.dots.iter())
+            .filter(|d| d.owed != 0)
+            .map(|d| now_ms.saturating_sub(d.owed_since))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How many dots are owed anything now.
+    pub fn owed_dots(&self) -> usize {
+        self.dots.iter().filter(|d| d.owed != 0).count()
     }
 
     /// The same panel with a direct mode ([`Mode::Direct`]): a dot turns in half the
@@ -310,6 +384,11 @@ impl SimPanel {
     /// only when warm does).
     pub fn set_direct(&mut self, on: bool) {
         self.direct = on;
+    }
+
+    /// Switch the top-up on or off while the panel runs.
+    pub fn set_top_up(&mut self, on: bool) {
+        self.top_up = on;
     }
 
     /// The time, for the calls that follow (ms).
@@ -343,7 +422,7 @@ impl SimPanel {
     pub fn shadows(&self) -> u64 {
         self.dots
             .iter()
-            .map(|d| d.shadow.unsigned_abs() as u64)
+            .map(|d| d.short(&self.ink).unsigned_abs() as u64)
             .sum::<u64>()
             / 255
     }
@@ -433,6 +512,10 @@ impl Panel for SimPanel {
             Mode::TopUp => self.top_up,
             _ => true,
         }
+    }
+
+    fn cleans_unchanged(&self) -> bool {
+        self.ink.grey_cleans
     }
 }
 

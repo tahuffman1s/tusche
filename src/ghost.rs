@@ -54,12 +54,20 @@ impl Default for Weights {
 pub struct Ghost {
     w: usize,
     h: usize,
-    /// What each dot is off: above 0 too dark, below too light.
+    /// What each dot has been left off by its turns: above 0 too light, below too
+    /// dark. (A dot that was topped up is seen less far off: `shown`.)
     off: Vec<i8>,
     /// When each was last turned in a quick mode: in steps of 4 ms, cut to sixteen bits
     /// (0: never, or too long ago to matter).
     at: Vec<u16>,
     weights: Weights,
+    /// A bit a dot: topped up since it last turned (a panel tops a dot up once).
+    topped: Vec<u8>,
+    /// A grey update cleans only the dots it changes.
+    lazy_grey: bool,
+    /// How long a top-up drives a dot (ms): the turn that pays it back takes as much
+    /// longer.
+    top_up_ms: u64,
 }
 
 /// A time as the dots keep it: never 0.
@@ -71,8 +79,19 @@ fn stamp(now_ms: u64) -> u16 {
 /// stamps come round every four minutes: a dot not touched for exactly that long may
 /// be taken for one just turned, once.)
 fn on_its_way(at: u16, now_ms: u64, turn_ms: u64) -> bool {
-    at != 0 && (stamp(now_ms).wrapping_sub(at) as u64) * 4 < turn_ms
+    at != 0 && flying(at, stamp(now_ms), turn_ms)
 }
+
+/// The same with the time as the dots keep it. A dot whose turn pays a top-up back is
+/// stamped that much later than it turned (up to a second ahead), so that it is on its
+/// way that much longer.
+fn flying(at: u16, now: u16, turn_ms: u64) -> bool {
+    let since = now.wrapping_sub(at);
+    (since as u64) * 4 < turn_ms || since >= AHEAD
+}
+
+/// Stamps this near below the time round are ahead of the time, not long past.
+const AHEAD: u16 = u16::MAX - 250;
 
 impl Ghost {
     pub fn new(w: usize, h: usize, weights: Weights) -> Ghost {
@@ -81,6 +100,9 @@ impl Ghost {
             h,
             off: vec![0; w * h],
             at: vec![0; w * h],
+            topped: vec![0; (w * h).div_ceil(8)],
+            lazy_grey: false,
+            top_up_ms: 0,
             weights: Weights {
                 most: weights.most.clamp(0, 127),
                 ..weights
@@ -90,6 +112,20 @@ impl Ghost {
 
     pub fn weights(&self) -> Weights {
         self.weights
+    }
+
+    /// Whether a grey update is taken to clean only the dots it changes (a panel whose
+    /// grey mode does not drive a dot that is as asked: [`crate::Panel::cleans_unchanged`]).
+    /// As it comes, a grey update cleans every dot of its rectangle.
+    pub fn set_lazy_grey(&mut self, lazy: bool) {
+        self.lazy_grey = lazy;
+    }
+
+    /// How long the panel drives a dot for a top-up (ms). The dot's next turn pays that
+    /// back and takes as much longer, so it is on its way that much longer. As it comes,
+    /// no time at all.
+    pub fn set_top_up_ms(&mut self, ms: u64) {
+        self.top_up_ms = ms.min(1000);
     }
 
     /// A rectangle of the picture went to the panel in `mode` at `now_ms`: `old` is what
@@ -152,7 +188,20 @@ impl Ghost {
             return;
         }
         let n = old.len().min(new.len()).min(self.w.saturating_sub(x));
-        let all = matches!(mode, Mode::Grey | Mode::Flash | Mode::TopUp);
+        let all =
+            matches!(mode, Mode::Flash | Mode::TopUp) || (mode == Mode::Grey && !self.lazy_grey);
+        if mode == Mode::Grey && !all {
+            // Only the dots the update changes are driven, and so cleaned.
+            let keeps = self.weights.grey_keeps;
+            let at = y * self.w + x;
+            for k in 0..n {
+                if old[k] != new[k] {
+                    self.off[at + k] = (self.shown(at + k) * keeps / 100) as i8;
+                    self.topped[(at + k) / 8] &= !(1 << ((at + k) % 8));
+                }
+            }
+            return;
+        }
         if !all && old[..n] == new[..n] {
             return;
         }
@@ -171,15 +220,21 @@ impl Ghost {
         let Weights {
             turn, rushed, most, ..
         } = self.weights;
-        let now = stamp(now_ms);
+        let (now, paying) = (stamp(now_ms), stamp(now_ms + self.top_up_ms));
         let (off, last) = (&mut self.off[at..at + n], &mut self.at[at..at + n]);
         for k in 0..n {
             if old[k] == new[k] {
                 continue;
             }
-            let hurried = last[k] != 0 && (now.wrapping_sub(last[k]) as u64) * 4 < turn_ms;
+            let hurried = last[k] != 0 && flying(last[k], now, turn_ms);
             let left = if hurried { turn + rushed } else { turn };
-            last[k] = now;
+            let bit = 1 << ((at + k) % 8);
+            last[k] = if self.topped[(at + k) / 8] & bit != 0 {
+                paying
+            } else {
+                now
+            };
+            self.topped[(at + k) / 8] &= !bit;
             let was = off[k] as i16;
             off[k] = (if new[k] > old[k] {
                 was - left
@@ -196,15 +251,29 @@ impl Ghost {
             rushed,
             most,
             grey_keeps,
-            top_up_keeps,
+            ..
         } = self.weights;
         let off = self.off[i] as i16;
         self.off[i] = match mode {
             Mode::Flash => 0,
-            Mode::Grey => off * grey_keeps / 100,
-            // A top-up drives only a dot that is as it was, and has arrived.
-            Mode::TopUp if new != old || on_its_way(self.at[i], now_ms, turn_ms) => return,
-            Mode::TopUp => off * top_up_keeps / 100,
+            Mode::Grey if self.lazy_grey && new == old => return,
+            Mode::Grey => self.shown(i) * grey_keeps / 100,
+            // A top-up drives only a dot that is as it was, has arrived, is short of
+            // where it should be and was not topped up since it turned.
+            Mode::TopUp
+                if new != old
+                    || off == 0
+                    || self.topped[i / 8] & (1 << (i % 8)) != 0
+                    || on_its_way(self.at[i], now_ms, turn_ms) =>
+            {
+                return
+            }
+            Mode::TopUp => {
+                // What it has been turned stays: its next turn pays the top-up back and
+                // goes on from there. It is seen less far off meanwhile.
+                self.topped[i / 8] |= 1 << (i % 8);
+                return;
+            }
             // The modes of few levels move a dot only where it changes.
             _ if new == old => return,
             _ => {
@@ -214,30 +283,70 @@ impl Ghost {
                     } else {
                         0
                     };
-                self.at[i] = stamp(now_ms);
+                self.at[i] = stamp(now_ms + if self.is_topped(i) { self.top_up_ms } else { 0 });
                 (if new > old { off - left } else { off + left }).clamp(-most, most)
             }
         } as i8;
+        self.topped[i / 8] &= !(1 << (i % 8));
     }
 
     /// What is foreseen on a rectangle: the sum of what its dots are off, of 255 each.
     pub fn on(&self, r: Rect) -> u64 {
-        self.sum(r, None)
+        self.sum(r, None, None)
     }
 
     /// The same as it would be seen on `picture` (of the picture's width): a dot counts
     /// twice where the dots beside and below it are as it is, for there a shadow shows.
     pub fn seen(&self, r: Rect, picture: &[u8]) -> u64 {
-        self.sum(r, Some(picture))
+        self.sum(r, Some(picture), None)
     }
 
-    fn sum(&self, r: Rect, picture: Option<&[u8]>) -> u64 {
+    /// As [`seen`](Self::seen), of the dots a top-up ([`Mode::TopUp`]) at `now_ms` would
+    /// drive: those that have arrived (turned `turn_ms` ago or longer) and were not
+    /// topped up since they turned.
+    pub fn ripe(&self, r: Rect, picture: &[u8], now_ms: u64, turn_ms: u64) -> u64 {
+        self.sum(r, Some(picture), Some((now_ms, turn_ms)))
+    }
+
+    /// What dot `i` is off as it is seen: less, by what a top-up keeps, if it was topped
+    /// up since it turned.
+    fn shown(&self, i: usize) -> i16 {
+        let off = self.off[i] as i16;
+        if self.topped[i / 8] & (1 << (i % 8)) != 0 {
+            off * self.weights.top_up_keeps / 100
+        } else {
+            off
+        }
+    }
+
+    /// Whether dot `i` (row after row) was topped up since it last turned: its next
+    /// turn pays that back, and takes as much longer.
+    pub fn is_topped(&self, i: usize) -> bool {
+        self.topped[i / 8] & (1 << (i % 8)) != 0
+    }
+
+    /// Whether dot `i` (row after row) is one a top-up at `now_ms` would drive.
+    pub fn is_ripe(&self, i: usize, now_ms: u64, turn_ms: u64) -> bool {
+        self.off[i] != 0
+            && self.topped[i / 8] & (1 << (i % 8)) == 0
+            && !on_its_way(self.at[i], now_ms, turn_ms)
+    }
+
+    /// Whether anything is foreseen on the `n` dots from `x` on in row `y`.
+    pub fn any_off(&self, x: usize, y: usize, n: usize) -> bool {
+        y < self.h && {
+            let (a, b) = (y * self.w + x.min(self.w), y * self.w + (x + n).min(self.w));
+            self.off[a..b].iter().any(|o| *o != 0)
+        }
+    }
+
+    fn sum(&self, r: Rect, picture: Option<&[u8]>, ripe: Option<(u64, u64)>) -> u64 {
         let mut sum = 0u64;
         for y in r.y.max(0) as usize..(r.bottom().max(0) as usize).min(self.h) {
             let row = y * self.w;
             for x in r.x.max(0) as usize..(r.right().max(0) as usize).min(self.w) {
-                let off = self.off[row + x].unsigned_abs() as u64;
-                if off == 0 {
+                let off = self.shown(row + x).unsigned_abs() as u64;
+                if off == 0 || ripe.is_some_and(|(now, turn)| !self.is_ripe(row + x, now, turn)) {
                     continue;
                 }
                 let flat = picture.is_some_and(|p| {
@@ -255,13 +364,15 @@ impl Ghost {
     pub fn clear(&mut self) {
         self.off.fill(0);
         self.at.fill(0);
+        self.topped.fill(0);
     }
 }
 
 /// The weights, of those tried, that best foretell what was measured: `foretold(weights)`
 /// gives what a [`Ghost`] with those weights says for each place measured, and `measured`
 /// what was found there (both sums as [`Ghost::on`] gives them). The least sum of squared
-/// differences wins; of equals, the more careful (larger) weights.
+/// differences wins; of equals, the more careful (larger) weights. What a top-up keeps is
+/// found last, with the others as they are: measure a panel that was topped up for it.
 pub fn fit(measured: &[u64], mut foretold: impl FnMut(Weights) -> Vec<u64>) -> Weights {
     let mut best: Option<(u128, Weights)> = None;
     for turn in [4, 6, 8, 10, 12, 14, 16, 20] {
@@ -288,7 +399,27 @@ pub fn fit(measured: &[u64], mut foretold: impl FnMut(Weights) -> Vec<u64>) -> W
             }
         }
     }
-    best.map(|b| b.1).unwrap_or_default()
+    // What a top-up keeps, with the rest as found: it shows only where the panel was
+    // topped up, so it is looked for by itself (of equals, the more that is kept).
+    let Some((mut least, mut found)) = best else {
+        return Weights::default();
+    };
+    for top_up_keeps in [0, 10, 20, 30, 40, 50, 60, 80] {
+        let w = Weights {
+            top_up_keeps,
+            ..found
+        };
+        let said = foretold(w);
+        let miss: u128 = measured
+            .iter()
+            .zip(&said)
+            .map(|(m, s)| (m.abs_diff(*s) as u128).pow(2))
+            .sum();
+        if miss <= least {
+            (least, found) = (miss, w);
+        }
+    }
+    found
 }
 
 #[cfg(test)]

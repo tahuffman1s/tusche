@@ -310,6 +310,8 @@ mod tests {
         );
     }
 
+    // Blue noise is made with the standard library.
+    #[cfg(feature = "std")]
     #[test]
     fn a_blue_pattern_spreads_every_grey_evenly_without_a_grid() {
         let p = Pattern::blue(32, 7);
