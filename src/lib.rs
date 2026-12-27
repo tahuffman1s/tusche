@@ -20,10 +20,13 @@
 //! - [`sim`]: a panel made of numbers, which shows what an e-ink screen would and
 //!   counts what it had to do, for tests and measurements without a device.
 //! - [`panel`]: what a panel is to Tusche: a small trait and a description of its limits.
+//! - [`backend`]: panels for real devices, each behind a feature of its own (`eros`: the
+//!   e-ink driver of eros).
 //!
-//! Nothing here knows a device: buffers are plain bytes (0 black .. 255 white), time is
-//! passed in, and the panel is a trait. The crate has no dependencies unless a feature that
-//! needs one is asked for (`embedded-graphics`, `truetype`, `gzip`). Without the feature
+//! Nothing here but [`backend`] knows a device: buffers are plain bytes (0 black .. 255
+//! white), time is passed in, and the panel is a trait. The crate has no dependencies
+//! unless a feature that needs one is asked for (`embedded-graphics`, `truetype`, `gzip`,
+//! `eros`). Without the feature
 //! `std` (it is on unless turned off) the crate needs only `alloc`: everything but
 //! outline fonts, packed fonts and the making of blue noise.
 
@@ -44,6 +47,7 @@ pub(crate) mod prelude {
     pub use alloc::{format, vec};
 }
 
+pub mod backend;
 pub mod canvas;
 #[cfg(feature = "embedded-graphics")]
 pub mod eg;

@@ -1,11 +1,23 @@
 # The top-up, and what a driver must do for it
 
-`Mode::TopUp` is the one kind of update Tusche knows that no driver has yet. This page says
-what a panel must do to say that it has the mode (`Panel::supports`), and how that would
-sit in the driver Tusche is used with, the e-ink driver of eros. It was written from that
+`Mode::TopUp` was the one kind of update Tusche knew that no driver had. This page says
+what a panel must do to say that it has the mode (`Panel::supports`), and how it sits in
+the driver Tusche is used with, the e-ink driver of eros. It was written from that
 driver's own documents and code (`docs/eink-driver.md`, `docs/waveform-own.md`,
 `driver/kernel/eros_eink_uapi.h`, as of 2026-12-26), not from a panel: nothing here has
 been seen on one.
+
+**Since 2026-12-27 eros's driver has it** (`EROS_WF_TOPUP`, waveform 10), made as the
+section "How it would sit in eros's driver" below says, with its tables, its four states
+and tests that count every code sent. It is off as the driver comes (sysfs `top_up` 0: an
+update that asks for one does nothing, and `frames[10]` of `EROS_IOC_INFO` is 0), because
+"What is not known" at the end of this page is still not known. Both panels for the
+driver (`tusche-rosie`, and `tusche::backend::eros`) say they have the mode exactly while
+`frames[10]` is not 0. Two things came out other than written below: FAST out of a fast
+state that was topped up is K - m frames into the end the dot is at and K across (it
+ends where any FAST ends, owing nothing, in fewer frames than a FAST), and the driver
+reports a direct turn's and a top-up's own frames, since their tables are longer than
+those.
 
 ## What it is for
 
@@ -86,15 +98,18 @@ that dot, and its next turn 12 frames longer.
 ## In Rosie's SDK
 
 `tusche-rosie` shows Tusche's modes as the display's waveforms. `Mode` may now have kinds
-a panel does not know (`#[non_exhaustive]`), so its `match` needs an arm for the rest;
-until the display has a top-up, `supports` goes on answering no for it, and a presenter
-never sends it. Nothing else changes for it: the driver's grey modes clean a dot that is
+a panel does not know (`#[non_exhaustive]`), so its `match` needs an arm for the rest.
+The display says whether it has a top-up now (`DisplayCaps::top_up`: the driver's
+`frames[10]`), `supports` answers that, and a presenter never sends one otherwise. A
+top-up's part of the frame is not copied to the driver. Nothing else changes for it: the driver's grey modes clean a dot that is
 as asked (the fast and direct states differ from the picture's), which is what
 `Panel::cleans_unchanged` says as it comes.
 
 A `Profile` for the display can be made from what the driver says
-(`Profile::of_frames(info.frame_rate, info.frames[8], info.frames[3], 64)`): at 25 degrees
-the quick mode is 36 frames, 423 ms, and the direct one half of it.
+(`Profile::of_frames(info.frame_rate, info.frames[8], info.frames[3], 64)`, then
+`with_direct_frames` and `with_top_up_frames` of `frames[9]` and `frames[10]`): at 25
+degrees the quick mode is 36 frames, 423 ms, the direct one 18 and a top-up 12.
+`backend::eros::ErosPanel::profile` does this.
 
 ## What is not known
 

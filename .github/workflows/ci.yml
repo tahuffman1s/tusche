@@ -23,6 +23,10 @@ jobs:
       - run: cargo test --no-default-features
       # Without the standard library, for a microcontroller.
       - run: cargo build --no-default-features --target thumbv7em-none-eabihf
+      # The panel for eros's driver, for the device it runs on (32-bit ARM, musl): the
+      # driver's structures and calls are of the sizes that device has.
+      - run: rustup target add armv7-unknown-linux-musleabihf
+      - run: cargo check --features eros --target armv7-unknown-linux-musleabihf
       # The documentation builds without a warning (a link that leads nowhere is one).
       - run: cargo doc --all-features --no-deps
         env:

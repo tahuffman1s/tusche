@@ -8,8 +8,11 @@ program that draws moving pictures and such a panel. It treats every dot that tu
 cost.
 
 It knows no device: buffers are plain bytes (0 black to 255 white), time is passed in, and
-the panel is a trait. The crate has no dependencies (optional ones only: `embedded-graphics-core` for the feature
-`embedded-graphics`, `skrifa` and `ab_glyph_rasterizer` for the feature `truetype`).
+the panel is a trait. (One panel for a real device comes with it, behind a feature: see
+`backend` below.) The crate has no dependencies (optional ones only:
+`embedded-graphics-core` for the feature `embedded-graphics`, `skrifa` and
+`ab_glyph_rasterizer` for the feature `truetype`, `miniz_oxide` for `gzip`, `libc` for
+`eros`).
 
 ![A short film of Tusche on its simulated panel](docs/showcase.gif)
 
@@ -32,6 +35,7 @@ way and the quick mode's shadows are part of the picture.
 | `present` | Also: what moves goes in the panel's direct mode while it has one, by itself; sixty looks a second, tile by tile, dot by dot or by how fast the picture moves; a quick mode of four greys. The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
 | `ghost` | Shadows foreseen: a count, dot by dot, of what the quick modes have left on the panel, so that a picture is cleaned only where a shadow would be seen. The same count says where a top-up is worth sending while the picture moves. Its weights are careful guesses until fitted to a panel (`ghost::fit`). |
 | `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a direct mode of half its time, a top-up, what each dot is owed, a driver that fills up. For tests and measurements without a device. |
+| `backend` | Panels for real devices. With the feature `eros`: the e-ink driver of [eros](https://github.com/tahuffman1s/eros) through its frame buffer (`backend::eros::ErosPanel`), with the driver's own times as a `Profile`. Not run on a device yet. |
 | `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`, `TopUp`) and a `Profile` of a panel's limits, which can be made from what a driver says of its modes. |
 
 ![Shapes and letters drawn by the example](docs/shapes.png)
@@ -92,15 +96,19 @@ to move to it, is in [CHANGELOG.md](CHANGELOG.md).
 
 Not yet here:
 
-- **Backends for real devices.** The crate has none of its own; the one that exists is
-  `tusche-rosie` in [rosie-sdk](https://github.com/tahuffman1s/rosie-sdk), over eros's
-  driver. [docs/backends.md](docs/backends.md) says how one is written.
+- **A backend that was run on its device.** `backend::eros` (0.5.1) drives eros's e-ink
+  driver directly; its calls are the ones `tusche-rosie` in
+  [rosie-sdk](https://github.com/tahuffman1s/rosie-sdk) makes on the device every day
+  through Rosie's display, but the type itself has only been held against a device made
+  of numbers. [docs/backends.md](docs/backends.md) says how another is written.
 - **A panel that was measured.** The count of shadows (`ghost`) has only been held against
   the simulated panel, whose ink is of the same form as the count: that shows the
   bookkeeping is right, not that real ink behaves so. Its weights are careful guesses
   until fitted to what a panel leaves (`ghost::fit`).
-- **A driver with a top-up.** `Mode::TopUp` is the one kind of update no driver has yet;
-  [docs/top-up.md](docs/top-up.md) says what one must do for it.
+- **A top-up that was seen.** eros's driver has one now (`EROS_WF_TOPUP`), made as
+  [docs/top-up.md](docs/top-up.md) says, and off until it has been watched on the panel
+  (its sysfs `top_up`); both panels for it say they have the mode only while the driver
+  does.
 - Colour, and panels without greys.
 
 What the shadows cost, on the simulated panel (`TUSCHE_RUSHED=6 cargo run --release
@@ -126,7 +134,8 @@ that needs.
 
 Features: `std` (on unless turned off; without it the crate needs only `alloc` and builds
 for microcontrollers, less outline fonts, packed fonts and the making of blue noise),
-`truetype`, `gzip` (PSF fonts packed with gzip), `embedded-graphics`.
+`truetype`, `gzip` (PSF fonts packed with gzip), `embedded-graphics`, `eros` (the panel
+for eros's driver; Linux).
 
 Every push to `main` is checked (format, lints as errors, tests with and without
 features, a build without the standard library and one with the oldest Rust the crate

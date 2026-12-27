@@ -3,6 +3,23 @@
 Every version of Tusche, the newest first. A version whose first two numbers change may
 ask something of a program that uses it; what, is under "Moving to" or "Changed".
 
+## 0.5.1
+
+- **A panel for a real device**: `backend::eros::ErosPanel` (feature `eros`, Linux), the
+  e-ink driver of eros through its frame buffer. Every kind of update goes out as the
+  driver's waveform for it, what moves with the flag that turns a dot round on its way;
+  a driver without room is `Refused::Full` and any other error `Refused::Failed`, kept to
+  be asked for (`take_failure`); a kernel before the flag, the direct mode or the top-up
+  is sent without, once it has refused. `profile()` is the driver's own frames as a
+  `Profile` (ask again with `refresh()` as the panel cools). The device is a trait
+  (`backend::eros::Device`), so a program's tests can stand in for it, as this crate's
+  do: **it has not been run on a device.**
+- eros's driver has a top-up now (`EROS_WF_TOPUP`, off as it comes: its sysfs `top_up`),
+  made as `docs/top-up.md` says. A top-up's part of the frame is not copied to the
+  driver, which holds every dot against the picture it was last asked to show.
+
+Nothing changes for a program that does not ask for the feature.
+
 ## 0.5.0
 
 A panel's own times, a panel that fails, and the housekeeping of a crate others build on.

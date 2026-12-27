@@ -1,10 +1,12 @@
 # Putting a device behind `Panel`
 
-Tusche knows no device. A backend is a type that is a `Panel`: one method that must be
-written and two that may be. The one that exists, `tusche-rosie` in
-[rosie-sdk](https://github.com/tahuffman1s/rosie-sdk), is 140 lines over eros's e-ink
-driver; this page says what such a type has to get right. Nothing here is a backend, and
-the crate has none: one that was not run on its panel would be a guess.
+A backend is a type that is a `Panel`: one method that must be written and two that may
+be. There are two, both over eros's e-ink driver: `tusche-rosie` in
+[rosie-sdk](https://github.com/tahuffman1s/rosie-sdk), which goes through Rosie's display
+and runs on the device, and `tusche::backend::eros` in this crate (feature `eros`), which
+goes to the driver's frame buffer itself and has so far only been held against a device
+made of numbers. This page says what such a type has to get right; `src/backend/eros.rs`
+is the page as code.
 
 ## The picture and the rectangles
 

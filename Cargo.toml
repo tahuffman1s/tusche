@@ -1,6 +1,6 @@
 [package]
 name = "tusche"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 # What the crate itself needs. A feature that brings a dependency in needs what that needs.
 rust-version = "1.87"
@@ -24,6 +24,9 @@ embedded-graphics = ["dep:embedded-graphics-core"]
 truetype = ["std", "dep:skrifa", "dep:ab_glyph_rasterizer"]
 # PSF fonts packed with gzip (.psf.gz, .psfu.gz), as they come with a system.
 gzip = ["std", "dep:miniz_oxide"]
+# A panel for a real device: the e-ink driver of eros, through its frame buffer
+# (tusche::backend::eros). Not run on a device yet.
+eros = ["std", "dep:libc"]
 
 [dependencies]
 embedded-graphics-core = { version = "0.4", optional = true }
@@ -31,6 +34,7 @@ embedded-graphics-core = { version = "0.4", optional = true }
 skrifa = { version = "0.50", optional = true }
 ab_glyph_rasterizer = { version = "0.1", optional = true }
 miniz_oxide = { version = "0.9", optional = true }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 embedded-graphics = "0.8"
