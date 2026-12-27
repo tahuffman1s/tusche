@@ -9,7 +9,7 @@
 //!   again on its way turns round from where it is.
 //! - **The quick mode is black and white, and blind to greys.** It drives a dot only
 //!   from black or white: a dot that was last shown as a grey stays as it is. That is
-//!   why a tile leaves the greys in [`Mode::Mono`].
+//!   why a tile leaves the greys in [`Mode::Mono`], or in [`Mode::Direct`] where there is one.
 //! - **Quick turns leave shadows.** A dot turned quick does not come all the way: a
 //!   little of what it was stays, more each time, until a grey update takes most of it
 //!   away or a flash all of it.

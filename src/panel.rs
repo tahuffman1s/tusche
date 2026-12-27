@@ -69,7 +69,7 @@ pub enum Mode {
     /// a panel that has such a mode. A dot is driven from any of the four.
     Quick4,
     /// Black and white, driving a dot from a grey too: for a dot's first change after it
-    /// was shown in greys.
+    /// was shown in greys, where the panel has no [`Mode::Direct`].
     Mono,
     /// The panel's greys, changed dots only, without a flash: for what stands still.
     Grey,

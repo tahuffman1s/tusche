@@ -14,7 +14,9 @@
 //!   ([`Mode::Mono`]), the rest in the quickest ([`Mode::Quick`]).
 //! - **Direct where the panel can** ([`Options::direct`], on by default). The panel is
 //!   asked at every flush whether it has [`Mode::Direct`] now; while it does, what moves
-//!   goes direct, and quick again when it does not. The program does nothing for it.
+//!   goes direct, and quick again when it does not. That mode drives from greys too, so
+//!   what leaves them goes direct with the rest: a picture that was at rest in greys
+//!   answers as quickly as one that moves. The program does nothing for it.
 //! - **When the picture has come to rest** (with [`Options::rest`]) what was shown quick
 //!   is shown once more in the panel's greys, which takes the quick mode's shadows away;
 //!   the program may draw those tiles again in real greys for it ([`Pass::Clean`]).
@@ -176,7 +178,8 @@ pub struct Options {
     /// Go direct where the panel can: on every flush the panel is asked whether it has
     /// [`Mode::Direct`] now ([`Panel::supports`]), and what would go in [`Mode::Quick`]
     /// goes direct while it does, and quick again when it does not (a panel may have the
-    /// mode only when warm, or lose it to a setting). Nothing else changes with it but
+    /// mode only when warm, or lose it to a setting). So does what leaves the greys, which
+    /// goes in [`Mode::Mono`] otherwise. Nothing else changes with it but
     /// the time a dot is taken to need where dots are paced ([`Options::per_dot`],
     /// [`Options::by_speed`]): half. On by default; a panel says it has the mode only
     /// when it does, so this costs nothing elsewhere. Not with [`Mode::Quick4`].
@@ -643,19 +646,20 @@ impl Presenter {
         let mut later: Vec<usize> = Vec::new();
         let mut dots = 0;
         let mut most = None;
-        // Those that leave the greys first: the quickest mode would count their dots as
-        // shown without driving them.
-        for (part, mode) in [
-            (
-                &out.leave,
-                if self.opts.quick == Mode::Quick {
-                    Mode::Mono
-                } else {
-                    self.opts.quick
-                },
-            ),
-            (&out.tiles, quick),
-        ] {
+        // Those that leave the greys first: the quick mode would count their dots as shown
+        // without driving them. The direct mode drives them, and quicker than the mode for
+        // leaving: all go in it, as one picture.
+        let (mut leave, mut tiles) = (out.leave, out.tiles);
+        if direct {
+            tiles.append(&mut leave);
+            tiles.sort_unstable();
+        }
+        let leaving = if self.opts.quick == Mode::Quick {
+            Mode::Mono
+        } else {
+            self.opts.quick
+        };
+        for (part, mode) in [(&leave, leaving), (&tiles, quick)] {
             let mut new = Vec::with_capacity(part.len());
             for &i in part {
                 draw(i, self.tile_rect(i), Pass::Quick, pixels);
@@ -951,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_that_leaves_the_greys_does_so_in_its_own_mode_when_the_rest_goes_direct() {
+    fn what_leaves_the_greys_goes_direct_where_the_panel_can() {
         let mut c = Canvas::new(200, 120);
         c.set_tiles(AREA, 20);
         c.fill(Ink::White);
@@ -964,10 +968,77 @@ mod tests {
         };
         c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
         p.flush_canvas(0, &mut panel, &mut c);
-        c.rect(Rect::new(45, 35, 10, 10), Ink::White);
+        // One tile that leaves them and, beside it, one that has: one picture, one update.
+        c.rect(Rect::new(45, 35, 30, 10), Ink::White);
+        c.rect(Rect::new(47, 37, 20, 2), Ink::Black);
         p.flush_canvas(1000, &mut panel, &mut c);
-        let modes: Vec<Mode> = panel.updates().map(|u| u.mode).collect();
-        assert_eq!(modes, vec![Mode::Mono, Mode::Direct]);
+        let direct = |x, w| {
+            vec![Update {
+                rect: Rect::new(x, 30, w, 20),
+                mode: Mode::Direct,
+            }]
+        };
+        assert_eq!(panel.calls, vec![direct(40, 20), direct(40, 40)]);
+        // The panel has lost the mode: what leaves the greys does so in the mode for it.
+        p.redrawn(&c.frame());
+        panel.direct = false;
+        c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+        p.flush_canvas(2000, &mut panel, &mut c);
+        assert_eq!(panel.calls[2][0].mode, Mode::Mono);
+        // Nor does it go direct with a picture of four greys, or when that is turned off.
+        panel.direct = true;
+        for (opts, mode) in [
+            (
+                Options {
+                    direct: false,
+                    ..Options::default()
+                },
+                Mode::Mono,
+            ),
+            (
+                Options {
+                    quick: Mode::Quick4,
+                    ..Options::default()
+                },
+                Mode::Quick4,
+            ),
+        ] {
+            let (mut c, mut p, _) = shown(opts);
+            p.redrawn(&c.frame());
+            c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+            p.flush_canvas(0, &mut panel, &mut c);
+            assert_eq!(panel.calls.last().unwrap()[0].mode, mode);
+        }
+    }
+
+    /// On the simulated panel: a page at rest in real greys is turned, and is there in the
+    /// direct mode's time, no dot of it left behind.
+    #[test]
+    fn a_page_in_greys_turns_in_the_direct_modes_time() {
+        use crate::panel::Profile;
+        let there_ms = |direct: bool| {
+            let mut c = Canvas::new(200, 120);
+            c.set_tiles(AREA, 20);
+            c.fill(Ink::Grey(0x88));
+            c.take_damage(&mut Vec::new());
+            let mut panel = crate::sim::SimPanel::new(200, 120, Profile::default());
+            panel.set_direct(direct);
+            let all = Update {
+                rect: Rect::new(0, 0, 200, 120),
+                mode: Mode::Grey,
+            };
+            panel.at(0).present(&c.frame(), &[all]).unwrap();
+            let mut p = Presenter::new(AREA, 20, pace(), Options::default());
+            p.redrawn(&c.frame());
+            c.rect(AREA, Ink::Black);
+            let done = p.flush_canvas(1000, panel.at(1000), &mut c).0;
+            assert!(matches!(done, Flush::Sent { tiles: 40, .. }));
+            assert_eq!(panel.wear().blind, 0);
+            let at = AREA.y as usize * 200 + AREA.x as usize;
+            assert!(panel.view(3000)[at] < 40);
+            (0..).find(|t| !panel.busy(1000 + t)).unwrap()
+        };
+        assert_eq!((there_ms(true), there_ms(false)), (60, 180));
     }
 
     #[test]

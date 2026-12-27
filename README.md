@@ -89,6 +89,11 @@ presenter in the same way.
 
 0.3: the parts above, tested. Not yet here: backends for real devices.
 
+New in 0.3.1: where the panel has `Mode::Direct`, what leaves the greys goes in it too. It
+went in `Mode::Mono`, so the first change of a picture that had come to rest took three
+times as long as the next. A `Panel` that says it has the direct mode must drive a dot from
+a grey in it.
+
 New in 0.3: cleaning by the shadows foreseen (`Rest::foresee`) and tile by tile
 (`Rest::each_tile`: a tile that stands is cleaned while the rest of the picture moves). The
 count is kept in parts of the way from black to white, so it means the same on any panel.
