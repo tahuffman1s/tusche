@@ -30,9 +30,9 @@ way and the quick mode's shadows are part of the picture.
 | `tiles` | The picture cut into tiles, and changed tiles gathered into few rectangles. |
 | `pace` | Which tiles go to the panel when: small changes at once, touching tiles together, big changes whole, never more than the panel takes, backing off when it is full. |
 | `present` | Also: what moves goes in the panel's direct mode while it has one, by itself; sixty looks a second, tile by tile, dot by dot or by how fast the picture moves; a quick mode of four greys. The loop that joins them: what is due is drawn, gathered into rectangles and given to the panel; a tile that is as the panel has it is not sent; what the panel refuses is sent again; and when the picture stands still it can be shown once more in greys, which takes the quick mode's shadows away. Counts what went out. |
-| `ghost` | Shadows foreseen: a count, dot by dot, of what the quick modes have left on the panel, so that a picture is cleaned only where a shadow would be seen. Its weights are careful guesses until fitted to a panel (`ghost::fit`). |
+| `ghost` | Shadows foreseen: a count, dot by dot, of what the quick modes have left on the panel, so that a picture is cleaned only where a shadow would be seen. The same count says where a top-up is worth sending while the picture moves. Its weights are careful guesses until fitted to a panel (`ghost::fit`). |
 | `sim` | A panel made of numbers: dots that take time to turn, a quick mode that is blind to greys and leaves shadows, a direct mode of half its time, a driver that fills up. For tests and measurements without a device. |
-| `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`) and a `Profile` of a panel's limits. |
+| `panel` | The `Panel` trait, the kinds of update (`Quick`, `Direct`, `Quick4`, `Mono`, `Grey`, `Flash`, `TopUp`) and a `Profile` of a panel's limits. |
 
 ![Shapes and letters drawn by the example](docs/shapes.png)
 
@@ -88,6 +88,17 @@ presenter in the same way.
 ## Status
 
 0.3: the parts above, tested. Not yet here: backends for real devices.
+
+Not yet released: a top-up (`Mode::TopUp`, `Options::top_up`), for the shadows that what
+moves leaves behind it while the picture goes on moving. A tile whose dots have arrived
+and on which a shadow is foreseen is driven a little further towards what it is; no dot
+changes, so it takes a quarter of a quick turn and nothing waits for it. A panel says
+whether it has the mode (`Panel::supports`); only the simulated panel has it so far
+(`SimPanel::with_top_up`), where sixty looks a second of `examples/sixty.rs` on an ink that
+leaves more of a dot turned round on its way keep a fifth of their shadows tile by tile
+(12.1 parts of 255 a dot down to 2.7, and 1.9 where the panel goes direct). No device's
+driver has such a mode yet, and what a real top-up takes away is not measured. `Mode` has a
+new variant, and `Weights`, `sim::Ink`, `Options` and `Recorder` a new field each.
 
 New in 0.3.1: where the panel has `Mode::Direct`, what leaves the greys goes in it too. It
 went in `Mode::Mono`, so the first change of a picture that had come to rest took three

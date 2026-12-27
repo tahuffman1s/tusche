@@ -75,6 +75,14 @@ pub enum Mode {
     Grey,
     /// The panel's greys with a flash of every dot: takes shadows away.
     Flash,
+    /// A little more of the same, on a panel that has it ([`Panel::supports`]): a dot
+    /// that is black or white, at rest and as the picture has it is driven a few frames
+    /// further towards what it is, which takes away most of what the quick modes left it
+    /// short. No dot changes and none is turned, so it takes a fraction of a quick turn
+    /// ([`Profile::top_up_ms`]) and goes on while the rest of the picture moves. A dot
+    /// that is on its way, or other than the picture has it, is left alone. A panel
+    /// without the mode does nothing with it.
+    TopUp,
 }
 
 /// One rectangle to show.
@@ -103,9 +111,9 @@ pub trait Panel {
     /// Whether the panel has this mode, now: it can change while a program runs (a
     /// panel may have its direct mode only when it is warm enough), so ask when it
     /// matters, as [`crate::Presenter`] does on every flush. Every panel has the modes
-    /// but [`Mode::Direct`], which it must say it has.
+    /// but [`Mode::Direct`] and [`Mode::TopUp`], which it must say it has.
     fn supports(&self, mode: Mode) -> bool {
-        mode != Mode::Direct
+        !matches!(mode, Mode::Direct | Mode::TopUp)
     }
 }
 
@@ -124,6 +132,11 @@ impl Profile {
     /// How long [`Mode::Direct`] takes to turn a dot (ms): half the quick mode's time.
     pub fn direct_ms(&self) -> u64 {
         self.quick_ms / 2
+    }
+
+    /// How long [`Mode::TopUp`] drives a dot (ms): a quarter of the quick mode's time.
+    pub fn top_up_ms(&self) -> u64 {
+        self.quick_ms / 4
     }
 }
 
@@ -151,6 +164,8 @@ pub struct Recorder {
     pub refused: usize,
     /// Whether it says it has [`Mode::Direct`].
     pub direct: bool,
+    /// Whether it says it has [`Mode::TopUp`].
+    pub top_up: bool,
 }
 
 impl Recorder {
@@ -173,6 +188,10 @@ impl Panel for Recorder {
     }
 
     fn supports(&self, mode: Mode) -> bool {
-        mode != Mode::Direct || self.direct
+        match mode {
+            Mode::Direct => self.direct,
+            Mode::TopUp => self.top_up,
+            _ => true,
+        }
     }
 }

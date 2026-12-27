@@ -2,7 +2,7 @@
 //! other; and what cleaning by them saves.
 
 use tusche::ghost::{self, Weights};
-use tusche::present::{Foresee, Options, Rest};
+use tusche::present::{Foresee, Options, Rest, TopUp};
 use tusche::sim::Ink;
 use tusche::{Canvas, Ink as Paint, Pace, Presenter, Profile, Rect, SimPanel};
 
@@ -89,6 +89,7 @@ fn as_ink(w: Weights) -> Ink {
         most: w.most,
         grey_keeps: w.grey_keeps,
         grey_cleans: true,
+        top_up_keeps: 30,
     }
 }
 
@@ -99,6 +100,7 @@ const INKS: [Ink; 4] = [
         rushed: 0,
         grey_keeps: 25,
         grey_cleans: true,
+        top_up_keeps: 30,
     },
     Ink {
         shadow: 6,
@@ -106,6 +108,7 @@ const INKS: [Ink; 4] = [
         rushed: 4,
         grey_keeps: 10,
         grey_cleans: true,
+        top_up_keeps: 30,
     },
     Ink {
         shadow: 14,
@@ -113,6 +116,7 @@ const INKS: [Ink; 4] = [
         rushed: 8,
         grey_keeps: 40,
         grey_cleans: true,
+        top_up_keeps: 30,
     },
     Ink {
         shadow: 4,
@@ -120,6 +124,7 @@ const INKS: [Ink; 4] = [
         rushed: 8,
         grey_keeps: 25,
         grey_cleans: true,
+        top_up_keeps: 30,
     },
 ];
 
@@ -132,6 +137,7 @@ fn what_is_foreseen_follows_what_the_panel_has() {
             rushed: ink.rushed,
             most: ink.most,
             grey_keeps: ink.grey_keeps,
+            top_up_keeps: ink.top_up_keeps,
         };
         let (has, said) = both(ink, own);
         let (total, miss): (u64, u64) = (
@@ -270,4 +276,69 @@ fn a_tile_that_stands_is_cleaned_while_the_rest_moves() {
         left_each * 2 < left_whole,
         "{left_each} against {left_whole}"
     );
+}
+
+#[test]
+fn what_moves_is_topped_up_behind_it_where_the_panel_can() {
+    // An ink that leaves much, and more of a dot turned round on its way.
+    let ink = INKS[2];
+    let weights = Weights {
+        turn: ink.shadow,
+        rushed: ink.rushed,
+        most: ink.most,
+        grey_keeps: ink.grey_keeps,
+        top_up_keeps: ink.top_up_keeps,
+    };
+    // The game stopped in the middle, nothing cleaned: with a top-up and without.
+    let run = |top_up: bool| {
+        let profile = Profile::default();
+        let mut panel = SimPanel::new(W, H, profile).with_ink(ink);
+        if top_up {
+            panel = panel.with_top_up();
+        }
+        let mut c = Canvas::new(W, H);
+        c.set_tiles(AREA, TILE as u32);
+        c.fill(Paint::White);
+        c.take_damage(&mut Vec::new());
+        let mut p = Presenter::new(
+            AREA,
+            TILE as u32,
+            Pace::looks(&profile, 60),
+            Options {
+                top_up: Some(TopUp {
+                    weights,
+                    ..TopUp::default()
+                }),
+                ..Options::default()
+            },
+        );
+        p.redrawn_quick(&c.frame());
+        for k in 0..600u64 {
+            let now = k * 16;
+            let x = (k * 3 % 240) as i32;
+            let x = if x > 120 { 240 - x } else { x };
+            c.rect(Rect::new(0, 0, W as u32, 40), Paint::White);
+            c.rect(Rect::new(x, 8, 24, 24), Paint::Black);
+            p.flush_canvas(now, panel.at(now), &mut c);
+        }
+        let foreseen = p.ghost().map_or(0, |g| g.on(AREA));
+        (panel.shadows_in(AREA), foreseen, panel.wear(), p.stats())
+    };
+    let (with, foreseen, wear, stats) = run(true);
+    let (without, foreseen_without, wear_without, stats_without) = run(false);
+    println!(
+        "shadows behind what moves: {with} with a top-up ({} tiles, {} dots; {foreseen} foreseen), {without} without ({foreseen_without} foreseen)",
+        stats.topped, wear.top_ups
+    );
+    // A panel without the mode is never sent it.
+    assert_eq!((stats_without.topped, wear_without.top_ups), (0, 0));
+    assert!(stats.topped > 0 && wear.top_ups > 0);
+    assert!(with * 3 < without, "{with} against {without}");
+    // And what is foreseen goes on following what the panel has.
+    assert!(
+        foreseen.abs_diff(with) * 10 <= with.max(1),
+        "{foreseen} foreseen, {with} there"
+    );
+    // No dot was turned for it: the panel turned as many as without.
+    assert_eq!(wear.quick_turns, wear_without.quick_turns);
 }

@@ -13,6 +13,9 @@
 //! - **Quick turns leave shadows.** A dot turned quick does not come all the way: a
 //!   little of what it was stays, more each time, until a grey update takes most of it
 //!   away or a flash all of it.
+//! - **A top-up, on a panel that has one** ([`SimPanel::with_top_up`]): [`Mode::TopUp`]
+//!   drives a dot that is at rest and as asked a little further, in a quarter of the
+//!   quick mode's time, and takes most of its shadow away ([`Ink::top_up_keeps`]).
 //! - **Some drivers cannot turn a dot round.** With [`SimPanel::without_turning`] a dot
 //!   asked to turn again on its way arrives first.
 //! - **The driver holds only so many updates.** More than [`Profile::max_updates`] on
@@ -48,6 +51,8 @@ pub struct Ink {
     /// short (a driver that keeps count of what its quick modes left does; many drive
     /// only the dots that are asked to change).
     pub grey_cleans: bool,
+    /// What a top-up ([`Mode::TopUp`]) keeps of a shadow, in hundredths.
+    pub top_up_keeps: i16,
 }
 
 impl Default for Ink {
@@ -58,6 +63,7 @@ impl Default for Ink {
             rushed: 0,
             grey_keeps: 25,
             grey_cleans: false,
+            top_up_keeps: 30,
         }
     }
 }
@@ -85,6 +91,25 @@ struct Dot {
 impl Dot {
     /// Start towards `new` at `now`, in a mode that takes `takes`.
     fn drive(&mut self, new: u8, mode: Mode, takes: u16, now: u64, wear: &mut Wear, ink: &Ink) {
+        if mode == Mode::TopUp {
+            // Only a dot that is as asked, at rest and short of where it should be.
+            if new != self.asked || self.shadow == 0 || now < self.start + self.takes as u64 {
+                return;
+            }
+            let shadow = self.shadow * ink.top_up_keeps / 100;
+            *self = Dot {
+                from: self.to,
+                to: (new as i16 + shadow).clamp(0, 255) as u8,
+                start: now,
+                takes,
+                flash: false,
+                shadow,
+                then: None,
+                ..*self
+            };
+            wear.top_ups += 1;
+            return;
+        }
         if mode != Mode::Flash
             && new == self.asked
             && !(mode == Mode::Grey && ink.grey_cleans && self.shadow != 0)
@@ -114,7 +139,7 @@ impl Dot {
                 + if new > self.asked { -left } else { left })
             .clamp(-ink.most, ink.most),
             Mode::Grey => self.shadow * ink.grey_keeps / 100,
-            Mode::Flash => 0,
+            Mode::Flash | Mode::TopUp => 0,
         };
         *self = Dot {
             from: here,
@@ -133,6 +158,7 @@ impl Dot {
             }
             Mode::Quick | Mode::Quick4 | Mode::Mono => wear.quick_turns += 1,
             Mode::Grey | Mode::Flash => wear.grey_turns += 1,
+            Mode::TopUp => {}
         }
     }
 
@@ -192,6 +218,8 @@ pub struct Wear {
     /// Dots asked to turn while they were still on their way: turned round before they
     /// had arrived, so that what they were asked to be before was never shown whole.
     pub turned_round: u64,
+    /// Dots driven a little further by a top-up ([`Mode::TopUp`]).
+    pub top_ups: u64,
 }
 
 pub struct SimPanel {
@@ -206,6 +234,8 @@ pub struct SimPanel {
     turns: bool,
     /// Whether it has [`Mode::Direct`].
     direct: bool,
+    /// Whether it has [`Mode::TopUp`].
+    top_up: bool,
     ink: Ink,
     wear: Wear,
 }
@@ -228,6 +258,7 @@ impl SimPanel {
             flights: VecDeque::new(),
             turns: true,
             direct: false,
+            top_up: false,
             ink: Ink::default(),
             wear: Wear::default(),
         }
@@ -264,6 +295,14 @@ impl SimPanel {
     /// says so ([`Panel::supports`]) and shows such updates as [`Mode::Quick`].
     pub fn with_direct(mut self) -> SimPanel {
         self.direct = true;
+        self
+    }
+
+    /// The same panel with a top-up ([`Mode::TopUp`]): a dot at rest that a quick mode
+    /// left short is driven a little further, in [`Profile::top_up_ms`]. Without it the
+    /// panel says so ([`Panel::supports`]) and does nothing with such an update.
+    pub fn with_top_up(mut self) -> SimPanel {
+        self.top_up = true;
         self
     }
 
@@ -353,6 +392,8 @@ impl Panel for SimPanel {
                 Mode::Mono => quick + quick / 2,
                 Mode::Grey => grey,
                 Mode::Flash => grey + grey / 3,
+                Mode::TopUp if !self.top_up => continue,
+                Mode::TopUp => p.top_up_ms() as u16,
             };
             for y in r.y as usize..r.bottom() as usize {
                 for x in r.x as usize..r.right() as usize {
@@ -362,11 +403,13 @@ impl Panel for SimPanel {
                     // The modes of two levels show black or white; the grey ones, the
                     // panel's sixteen greys.
                     let new = match mode {
-                        Mode::Quick | Mode::Direct | Mode::Mono => (new >= 128) as u8 * 255,
+                        Mode::Quick | Mode::Direct | Mode::Mono | Mode::TopUp => {
+                            (new >= 128) as u8 * 255
+                        }
                         Mode::Quick4 => ((new as u16 + 42) / 85 * 85) as u8,
                         Mode::Grey | Mode::Flash => new / 17 * 17,
                     };
-                    if !self.turns && now < d.start + d.takes as u64 {
+                    if !self.turns && mode != Mode::TopUp && now < d.start + d.takes as u64 {
                         // It cannot be turned round: what is asked of it waits until it
                         // has arrived (the last asked counts).
                         d.then = Some((new, mode, takes));
@@ -385,7 +428,11 @@ impl Panel for SimPanel {
     }
 
     fn supports(&self, mode: Mode) -> bool {
-        mode != Mode::Direct || self.direct
+        match mode {
+            Mode::Direct => self.direct,
+            Mode::TopUp => self.top_up,
+            _ => true,
+        }
     }
 }
 

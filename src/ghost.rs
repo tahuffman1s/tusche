@@ -32,6 +32,8 @@ pub struct Weights {
     pub most: i16,
     /// What a grey update keeps of it, in hundredths.
     pub grey_keeps: i16,
+    /// What a top-up ([`Mode::TopUp`]) keeps of it, in hundredths.
+    pub top_up_keeps: i16,
 }
 
 impl Default for Weights {
@@ -42,6 +44,7 @@ impl Default for Weights {
             rushed: 6,
             most: 72,
             grey_keeps: 30,
+            top_up_keeps: 40,
         }
     }
 }
@@ -137,11 +140,15 @@ impl Ghost {
             rushed,
             most,
             grey_keeps,
+            top_up_keeps,
         } = self.weights;
         let off = self.off[i] as i16;
         self.off[i] = match mode {
             Mode::Flash => 0,
             Mode::Grey => off * grey_keeps / 100,
+            // A top-up drives only a dot that is as it was, and has arrived.
+            Mode::TopUp if new != old || on_its_way(self.at[i], now_ms, turn_ms) => return,
+            Mode::TopUp => off * top_up_keeps / 100,
             // The modes of few levels move a dot only where it changes.
             _ if new == old => return,
             _ => {
@@ -210,6 +217,7 @@ pub fn fit(measured: &[u64], mut foretold: impl FnMut(Weights) -> Vec<u64>) -> W
                         rushed,
                         most: most.min(127),
                         grey_keeps,
+                        ..Weights::default()
                     };
                     let said = foretold(w);
                     let miss: u128 = measured
@@ -240,6 +248,7 @@ mod tests {
             rushed: 5,
             most: 25,
             grey_keeps: 20,
+            top_up_keeps: 50,
         };
         let mut g = Ghost::new(8, 4, w);
         let (white, mut black) = (vec![255u8; 32], vec![255u8; 32]);
@@ -279,5 +288,13 @@ mod tests {
         assert_eq!(g.on(ALL), 4 * 5);
         g.clear();
         assert_eq!(g.on(ALL), 0);
+        // A top-up keeps half, of the dots that have arrived and are as they were.
+        g.sent(ALL, &white, &black, Mode::Quick, 30000, 120);
+        g.sent(ALL, &black, &black, Mode::TopUp, 30050, 120);
+        assert_eq!(g.on(ALL), 80, "on their way: left alone");
+        g.sent(ALL, &black, &white, Mode::TopUp, 31000, 120);
+        assert_eq!(g.on(ALL), 80, "not as they were: left alone");
+        g.sent(ALL, &black, &black, Mode::TopUp, 31000, 120);
+        assert_eq!(g.on(ALL), 40);
     }
 }

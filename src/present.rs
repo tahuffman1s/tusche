@@ -21,6 +21,11 @@
 //!   is shown once more in the panel's greys, which takes the quick mode's shadows away;
 //!   the program may draw those tiles again in real greys for it ([`Pass::Clean`]).
 //!
+//! - **A top-up where the panel has one** (with [`Options::top_up`]): a tile whose dots
+//!   have arrived and on which a shadow is foreseen is driven a little further
+//!   ([`Mode::TopUp`]), while the rest of the picture goes on moving. So what moves
+//!   leaves next to nothing behind it, and little is left for the rest to clean.
+//!
 //! # Sixty looks a second, and dot by dot
 //!
 //! A tile is the least that is sent, but a panel drives every dot by itself: it starts a
@@ -145,6 +150,38 @@ impl Default for Rest {
     }
 }
 
+/// Driving a little further what the quick modes left short, while the picture moves
+/// ([`Mode::TopUp`], on a panel that has it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopUp {
+    /// What the panel is taken to leave, and to take away by a top-up. With
+    /// [`Rest::foresee`] the weights given there are used, and its `turn_ms`.
+    pub weights: crate::ghost::Weights,
+    /// From here a tile is topped up: what its dots are off on average, as
+    /// [`Foresee::clean`].
+    pub from: u32,
+    /// How long a dot takes to turn in the quick mode (ms; half as long is taken while
+    /// the picture goes direct). A tile is topped up when it has stood this long, so
+    /// that its dots have arrived.
+    pub turn_ms: u64,
+    /// How long the panel is busy with a top-up (ms).
+    pub takes_ms: u64,
+    /// The most rectangles a top-up is sent as.
+    pub max_rects: usize,
+}
+
+impl Default for TopUp {
+    fn default() -> TopUp {
+        TopUp {
+            weights: crate::ghost::Weights::default(),
+            from: 100,
+            turn_ms: 120,
+            takes_ms: 30,
+            max_rects: 2,
+        }
+    }
+}
+
 /// Pacing a tile by how fast its picture moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BySpeed {
@@ -184,6 +221,11 @@ pub struct Options {
     /// [`Options::by_speed`]): half. On by default; a panel says it has the mode only
     /// when it does, so this costs nothing elsewhere. Not with [`Mode::Quick4`].
     pub direct: bool,
+    /// Top up what stands, where the panel can: the panel is asked at every flush
+    /// whether it has [`Mode::TopUp`] now, and while it does, a tile that was sent quick,
+    /// has stood for a dot's turn and has a shadow foreseen on it is driven a little
+    /// further. Off unless set. For a picture in black and white.
+    pub top_up: Option<TopUp>,
 }
 
 impl Default for Options {
@@ -197,6 +239,7 @@ impl Default for Options {
             by_speed: None,
             quick: Mode::Quick,
             direct: true,
+            top_up: None,
         }
     }
 }
@@ -237,6 +280,8 @@ pub struct Stats {
     pub rests: u64,
     /// Tiles at rest that were not cleaned because no shadow was foreseen on them.
     pub spared: u64,
+    /// Tiles topped up ([`Options::top_up`]).
+    pub topped: u64,
 }
 
 pub struct Presenter {
@@ -263,6 +308,10 @@ pub struct Presenter {
     direct: bool,
     /// The panel refused a clean-up: not again before this (ms).
     rest_after: u64,
+    /// Tiles sent quick and not yet looked at for a top-up, and the same for a top-up
+    /// the panel refused.
+    short: Vec<bool>,
+    top_after: u64,
     /// Dot by dot: when each dot of the area will have turned (ms), and the whole screen
     /// as the panel is given it (the picture's area as in `shown`).
     busy: Vec<u64>,
@@ -302,6 +351,8 @@ impl Presenter {
             changed_ms: 0,
             direct: false,
             rest_after: 0,
+            short: vec![false; grid.len()],
+            top_after: 0,
             busy: Vec::new(),
             out: Vec::new(),
             clip: None,
@@ -416,6 +467,7 @@ impl Presenter {
     pub fn redrawn(&mut self, frame: &Frame) {
         self.sender.redrawn();
         self.rough.fill(false);
+        self.short.fill(false);
         self.wear.fill(0);
         if let Some(g) = &mut self.ghost {
             g.clear();
@@ -474,9 +526,17 @@ impl Presenter {
         self.ghost.as_ref()
     }
 
+    /// The weights the shadows are foreseen by and how long a quick turn takes, where
+    /// they are foreseen at all: for cleaning ([`Rest::foresee`]) or for topping up.
+    fn foresight(&self) -> Option<(crate::ghost::Weights, u64)> {
+        (self.opts.rest.and_then(|r| r.foresee))
+            .map(|f| (f.weights, f.turn_ms))
+            .or(self.opts.top_up.map(|t| (t.weights, t.turn_ms)))
+    }
+
     /// Before tile `i` goes to the panel: what the panel has of it is put by.
     fn before(&mut self, i: usize) {
-        if self.opts.rest.and_then(|r| r.foresee).is_none() {
+        if self.foresight().is_none() {
             return;
         }
         let (t, w) = (self.tile, self.area.w as usize);
@@ -490,20 +550,16 @@ impl Presenter {
 
     /// After it went, in `mode`: the ghost counts what its dots were turned.
     fn after(&mut self, i: usize, mode: Mode, now_ms: u64) {
-        let Some(f) = self.opts.rest.and_then(|r| r.foresee) else {
+        let Some((weights, turn_ms)) = self.foresight() else {
             return;
         };
         let (t, w) = (self.tile, self.area.w as usize);
         let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
-        let turn_ms = if self.direct {
-            f.turn_ms / 2
-        } else {
-            f.turn_ms
-        };
+        let turn_ms = if self.direct { turn_ms / 2 } else { turn_ms };
         let h = self.shown.len() / w.max(1);
         let ghost = self
             .ghost
-            .get_or_insert_with(|| crate::ghost::Ghost::new(w, h, f.weights));
+            .get_or_insert_with(|| crate::ghost::Ghost::new(w, h, weights));
         ghost.moved(
             Rect::new(x as i32, y as i32, t as u32, t as u32),
             &self.was,
@@ -599,6 +655,105 @@ impl Presenter {
     /// `draw` is asked to draw each tile that is due into it (tile, where it is on the
     /// screen, what for, the screen) and may do nothing when the screen is drawn already.
     pub fn flush<P: Panel>(
+        &mut self,
+        now_ms: u64,
+        panel: &mut P,
+        pixels: &mut [u8],
+        stride: usize,
+        draw: impl FnMut(usize, Rect, Pass, &mut [u8]),
+    ) -> Flush {
+        let flush = self.send(now_ms, panel, pixels, stride, draw);
+        if flush != Flush::Full {
+            self.top_up(now_ms, panel, pixels, stride);
+        }
+        flush
+    }
+
+    /// What stands and was left short is driven a little further, where the panel can.
+    fn top_up<P: Panel>(&mut self, now_ms: u64, panel: &mut P, pixels: &[u8], stride: usize) {
+        let Some(top) = self.opts.top_up else { return };
+        if now_ms < self.top_after
+            || !self.short.contains(&true)
+            || !panel.supports(Mode::TopUp)
+            || self.sender.room(now_ms) < top.max_rects.max(1)
+        {
+            return;
+        }
+        let stood = if self.direct {
+            top.turn_ms / 2
+        } else {
+            top.turn_ms
+        };
+        // Dot by dot the panel is given the picture as it has it; otherwise the screen,
+        // of which a tile that waits to go is not as the panel has it.
+        let paced = self.out.len() == pixels.len();
+        let mut tiles = Vec::new();
+        for i in 0..self.grid.len() {
+            if !self.short[i]
+                || self.sender.marked(i)
+                || now_ms.saturating_sub(self.sent_ms[i]) < stood
+                || (!paced && self.differs(i, pixels, stride) != 0)
+            {
+                continue;
+            }
+            // Looked at once: what is foreseen on it changes only when it is sent again.
+            self.short[i] = false;
+            if self.foreseen(i) >= top.from {
+                tiles.push(i);
+            }
+        }
+        if tiles.is_empty() {
+            return;
+        }
+        let cells = tiles::rects(&tiles, self.grid, top.max_rects.max(1), Join::Runs);
+        let updates: Vec<Update> = cells
+            .iter()
+            .map(|c| Update {
+                rect: self.clipped(self.cells_rect(c)),
+                mode: Mode::TopUp,
+            })
+            .collect();
+        let frame = Frame {
+            pixels: if paced { &self.out } else { pixels },
+            width: stride,
+            height: pixels.len() / stride.max(1),
+        };
+        if panel.present(&frame, &updates).is_err() {
+            self.stats.refused += 1;
+            self.top_after = now_ms + self.sender.pace().backoff_ms;
+            tiles.iter().for_each(|&i| self.short[i] = true);
+            return;
+        }
+        self.sender.flying_for(updates.len(), now_ms, top.takes_ms);
+        let (t, w) = (self.tile, self.area.w as usize);
+        // The rectangles may take in tiles between those foreseen: what is as the panel
+        // has it and has arrived is topped up there too.
+        for c in &cells {
+            for row in c.row..c.row + c.rows {
+                for col in c.col..c.col + c.cols {
+                    let i = row * self.grid.cols + col;
+                    if self.sender.marked(i) || (!paced && self.differs(i, pixels, stride) != 0) {
+                        continue;
+                    }
+                    self.before(i);
+                    self.after(i, Mode::TopUp, now_ms);
+                    if paced {
+                        // Its dots are driven meanwhile: none is asked to turn.
+                        for y in row * t..(row + 1) * t {
+                            for b in &mut self.busy[y * w + col * t..y * w + (col + 1) * t] {
+                                *b = (*b).max(now_ms + top.takes_ms);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.stats.presents += 1;
+        self.stats.updates += updates.len() as u64;
+        self.stats.topped += tiles.len() as u64;
+    }
+
+    fn send<P: Panel>(
         &mut self,
         now_ms: u64,
         panel: &mut P,
@@ -739,6 +894,7 @@ impl Presenter {
             self.after(i, quick, now_ms);
             self.sent_ms[i] = now_ms;
             self.rough[i] = true;
+            self.short[i] = true;
             self.wear[i] = self.wear[i].saturating_add(1);
         }
         // A tile that stands is cleaned while the others move.
@@ -915,6 +1071,53 @@ mod tests {
         let mut p = Presenter::new(AREA, 20, pace(), opts);
         p.redrawn_quick(&c.frame());
         (c, p, Recorder::default())
+    }
+
+    #[test]
+    fn what_stands_is_topped_up_where_the_panel_can() {
+        let opts = Options {
+            top_up: Some(TopUp::default()),
+            ..Options::default()
+        };
+        let tops = |panel: &Recorder| {
+            (panel.updates())
+                .filter(|u| u.mode == Mode::TopUp)
+                .map(|u| u.rect)
+                .collect::<Vec<_>>()
+        };
+        // A panel without the mode is not sent it.
+        let (mut c, mut p, mut panel) = shown(opts);
+        c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+        p.flush_canvas(0, &mut panel, &mut c);
+        p.flush_canvas(500, &mut panel, &mut c);
+        assert!(tops(&panel).is_empty() && p.foreseen(9) > 0);
+        // One that has it: not while the dots are on their way, then once.
+        let (mut c, mut p, mut panel) = shown(opts);
+        panel.top_up = true;
+        c.rect(Rect::new(45, 35, 10, 10), Ink::Black);
+        p.flush_canvas(1000, &mut panel, &mut c);
+        let before = p.foreseen(9);
+        p.flush_canvas(1100, &mut panel, &mut c);
+        assert!(tops(&panel).is_empty());
+        p.flush_canvas(1120, &mut panel, &mut c);
+        assert_eq!(tops(&panel), [Rect::new(40, 30, 20, 20)]);
+        // Less than half of it is kept (the weights' share, dot by dot).
+        assert!((1..before / 2).contains(&p.foreseen(9)));
+        p.flush_canvas(1400, &mut panel, &mut c);
+        assert_eq!((tops(&panel).len(), p.stats().topped), (1, 1));
+        // A tile that goes on changing is left alone until it stands.
+        for k in 0..10 {
+            c.rect(Rect::new(45 + k, 35, 1, 10), Ink::White);
+            p.flush_canvas(2000 + k as u64 * 120, &mut panel, &mut c);
+        }
+        assert_eq!(tops(&panel).len(), 1);
+        p.flush_canvas(3200, &mut panel, &mut c);
+        assert_eq!(tops(&panel).len(), 2);
+        // A shadow too faint to be seen is not worth an update.
+        c.rect(Rect::new(100, 50, 1, 1), Ink::Black);
+        p.flush_canvas(4000, &mut panel, &mut c);
+        p.flush_canvas(4200, &mut panel, &mut c);
+        assert_eq!(tops(&panel).len(), 2);
     }
 
     #[test]
