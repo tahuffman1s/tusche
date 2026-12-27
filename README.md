@@ -100,6 +100,23 @@ leaves more of a dot turned round on its way keep a fifth of their shadows tile 
 driver has such a mode yet, and what a real top-up takes away is not measured. `Mode` has a
 new variant, and `Weights`, `sim::Ink`, `Options` and `Recorder` a new field each.
 
+Also not yet released, and changing nothing that is drawn or sent (the same dots, tiles
+and updates as before, compared over 56 ways of presenting and 6 of drawing):
+
+- Drawing is about three times as fast (`examples/sixty.rs`'s picture: 290 to 103 millionths
+  of a second a look). A run of dots is compared and written whole, not tile by tile, and
+  a tile that is noted as changed already is not looked at again.
+- A flush asks for no memory once its buffers have grown to the picture
+  (`tests/alloc.rs` counts). Without a presenter: `tiles::rects_into`, `Sender::step_into`.
+- The shadows are counted only on the dots that change (`Ghost::row`): a flush that
+  foresees them takes a quarter less time.
+- Dot by dot keeps two bytes a dot where it kept eight.
+
+Measured on the simulated panel with an ink that leaves more of a dot turned round on its
+way, sixty looks a second: by its speed (`BySpeed`, no dot on its way turned) with direct
+and a top-up leaves 0.8 parts of 255 a dot and is 4.1% from the picture for 1.2 million
+turns; tile by tile with the same leaves 1.9 and is 3.9% off for 3.3 million.
+
 New in 0.3.1: where the panel has `Mode::Direct`, what leaves the greys goes in it too. It
 went in `Mode::Mono`, so the first change of a picture that had come to rest took three
 times as long as the next. A `Panel` that says it has the direct mode must drive a dot from

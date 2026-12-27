@@ -90,17 +90,34 @@ pub enum Join {
     Pieces,
 }
 
-/// The marked tiles in pieces that touch, at a side or a corner.
-pub fn pieces(mask: &[bool], grid: Grid) -> Vec<Vec<usize>> {
+/// Room to work in, kept between calls so that gathering tiles asks for no memory once
+/// it has been done for a picture.
+#[derive(Clone, Debug, Default)]
+pub struct Scratch {
+    mask: Vec<bool>,
+    seen: Vec<bool>,
+    piece: Vec<usize>,
+}
+
+/// Each piece of the marked tiles (tiles that touch, at a side or a corner) given to
+/// `f` in turn, with the mask.
+pub fn each_piece(
+    mask: &[bool],
+    grid: Grid,
+    seen: &mut Vec<bool>,
+    piece: &mut Vec<usize>,
+    mut f: impl FnMut(&[usize]),
+) {
     let (cols, rows) = (grid.cols as i32, grid.rows as i32);
-    let mut seen = vec![false; mask.len()];
-    let mut out = Vec::new();
+    seen.clear();
+    seen.resize(mask.len(), false);
     for start in 0..mask.len() {
         if !mask[start] || seen[start] {
             continue;
         }
         seen[start] = true;
-        let mut piece = vec![start];
+        piece.clear();
+        piece.push(start);
         let mut k = 0;
         while k < piece.len() {
             let (col, row) = ((piece[k] % grid.cols) as i32, (piece[k] / grid.cols) as i32);
@@ -119,14 +136,28 @@ pub fn pieces(mask: &[bool], grid: Grid) -> Vec<Vec<usize>> {
                 }
             }
         }
-        out.push(piece);
+        f(piece);
     }
+}
+
+/// The marked tiles in pieces that touch, at a side or a corner.
+pub fn pieces(mask: &[bool], grid: Grid) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    each_piece(mask, grid, &mut Vec::new(), &mut Vec::new(), |p| {
+        out.push(p.to_vec())
+    });
     out
 }
 
 /// The marked tiles as rectangles that hold nothing else.
 pub fn exact(mask: &[bool], grid: Grid) -> Vec<Cells> {
-    let mut out: Vec<Cells> = Vec::new();
+    let mut out = Vec::new();
+    exact_into(mask, grid, &mut out);
+    out
+}
+
+fn exact_into(mask: &[bool], grid: Grid, out: &mut Vec<Cells>) {
+    out.clear();
     for row in 0..grid.rows {
         let mut col = 0;
         while col < grid.cols {
@@ -152,13 +183,17 @@ pub fn exact(mask: &[bool], grid: Grid) -> Vec<Cells> {
             }
         }
     }
-    out
 }
 
 /// Rectangles joined, the two whose joining takes in the least first, until there are at
 /// most `max` (at least one). They may then take in tiles that were not marked: a panel
 /// drives only the dots that change.
 pub fn merge(mut v: Vec<Cells>, max: usize) -> Vec<Cells> {
+    merge_in(&mut v, max);
+    v
+}
+
+fn merge_in(v: &mut Vec<Cells>, max: usize) {
     while v.len() > max.max(1) {
         let mut best = (usize::MAX, 0, 1);
         for i in 0..v.len() {
@@ -178,29 +213,69 @@ pub fn merge(mut v: Vec<Cells>, max: usize) -> Vec<Cells> {
         v.swap_remove(j);
         v[i] = joined;
     }
-    v
 }
 
 /// The marked tiles in at most `max` rectangles.
 pub fn rects_of(mask: &[bool], grid: Grid, max: usize, join: Join) -> Vec<Cells> {
-    let v = match join {
-        Join::Runs => exact(mask, grid),
-        Join::Pieces => pieces(mask, grid)
-            .iter()
-            .map(|p| {
-                p.iter()
-                    .fold(Cells::one(p[0], grid), |a, &i| a.join(&Cells::one(i, grid)))
-            })
-            .collect(),
-    };
-    merge(v, max)
+    let mut out = Vec::new();
+    of_into(
+        mask,
+        grid,
+        max,
+        join,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut out,
+    );
+    out
+}
+
+fn of_into(
+    mask: &[bool],
+    grid: Grid,
+    max: usize,
+    join: Join,
+    seen: &mut Vec<bool>,
+    piece: &mut Vec<usize>,
+    out: &mut Vec<Cells>,
+) {
+    match join {
+        Join::Runs => exact_into(mask, grid, out),
+        Join::Pieces => {
+            out.clear();
+            each_piece(mask, grid, seen, piece, |p| {
+                out.push(
+                    p.iter()
+                        .fold(Cells::one(p[0], grid), |a, &i| a.join(&Cells::one(i, grid))),
+                )
+            });
+        }
+    }
+    merge_in(out, max);
 }
 
 /// These tiles (by number) in at most `max` rectangles.
 pub fn rects(tiles: &[usize], grid: Grid, max: usize, join: Join) -> Vec<Cells> {
-    let mut mask = vec![false; grid.len()];
+    let mut out = Vec::new();
+    rects_into(tiles, grid, max, join, &mut Scratch::default(), &mut out);
+    out
+}
+
+/// As [`rects`], into `out` (emptied first), working in `scratch`: no memory is asked
+/// for once both have grown to the picture.
+pub fn rects_into(
+    tiles: &[usize],
+    grid: Grid,
+    max: usize,
+    join: Join,
+    scratch: &mut Scratch,
+    out: &mut Vec<Cells>,
+) {
+    let Scratch { mask, seen, piece } = scratch;
+    mask.clear();
+    mask.resize(grid.len(), false);
     tiles.iter().for_each(|&i| mask[i] = true);
-    rects_of(&mask, grid, max, join)
+    of_into(mask, grid, max, join, seen, piece, out);
 }
 
 #[cfg(test)]

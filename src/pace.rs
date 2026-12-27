@@ -144,6 +144,10 @@ pub struct Sender {
     backoff: u64,
     full_ms: Option<u64>,
     recovering: bool,
+    /// Room to work in, kept between steps.
+    mask: Vec<bool>,
+    seen: Vec<bool>,
+    piece: Vec<usize>,
 }
 
 impl Sender {
@@ -163,6 +167,9 @@ impl Sender {
             backoff: 0,
             full_ms: None,
             recovering: false,
+            mask: Vec::new(),
+            seen: Vec::new(),
+            piece: Vec::new(),
         }
     }
 
@@ -278,6 +285,23 @@ impl Sender {
     /// (see [`tiles::rects`]) and says how it went: [`flying`](Self::flying) or
     /// [`not_sent`](Self::not_sent).
     pub fn step(&mut self, now_ms: u64) -> Option<Out> {
+        let mut out = Out::default();
+        self.step_into(now_ms, &mut out).then_some(out)
+    }
+
+    /// As [`step`](Self::step), into `out` (emptied first): whether anything goes. No
+    /// memory is asked for once `out` has grown to the picture.
+    pub fn step_into(&mut self, now_ms: u64, out: &mut Out) -> bool {
+        let mut mask = core::mem::take(&mut self.mask);
+        let goes = self.choose(now_ms, &mut mask, out);
+        self.mask = mask;
+        goes
+    }
+
+    fn choose(&mut self, now_ms: u64, mask: &mut Vec<bool>, out: &mut Out) -> bool {
+        out.tiles.clear();
+        out.leave.clear();
+        out.recovered = false;
         let n = self.grid.len();
         let room = self.room(now_ms);
         let gap = self.pace.gap_ms;
@@ -286,19 +310,20 @@ impl Sender {
         let dirty = self.dirty.iter().filter(|d| **d).count();
         if dirty == 0 {
             self.big_since = None;
-            return None;
+            return false;
         }
         if now_ms < self.paused_until || room < 2 {
-            return None;
+            return false;
         }
         let recovering = self.recovering;
         let all_ready = |s: &Sender| (0..n).all(|i| !s.dirty[i] || ready(i, s));
-        let mask: Vec<bool> = if recovering {
+        mask.clear();
+        if recovering {
             // Coming back after the panel was full: all that waited, as one picture.
             if !all_ready(self) {
-                return None;
+                return false;
             }
-            self.dirty.clone()
+            mask.extend_from_slice(&self.dirty);
         } else if dirty * 100 >= n * self.pace.big_percent {
             // A new picture: all of it together, when all of it is ready and drawn.
             let since = *self.big_since.get_or_insert(now_ms);
@@ -307,27 +332,28 @@ impl Sender {
                 .settle_ms
                 .is_none_or(|hold| self.last_changes == 0 || now_ms.saturating_sub(since) >= hold);
             if !(all_ready(self) && drawn) {
-                return None;
+                return false;
             }
             self.big_since = None;
-            self.dirty.clone()
+            mask.extend_from_slice(&self.dirty);
         } else {
             self.big_since = None;
-            let mut mask = vec![false; n];
-            for piece in tiles::pieces(&self.dirty, self.grid) {
+            mask.resize(n, false);
+            let (mut seen, mut piece) = (
+                core::mem::take(&mut self.seen),
+                core::mem::take(&mut self.piece),
+            );
+            tiles::each_piece(&self.dirty, self.grid, &mut seen, &mut piece, |piece| {
                 if piece.iter().all(|&i| ready(i, self)) {
                     piece.iter().for_each(|&i| mask[i] = true);
                 }
-            }
-            mask
-        };
-        if !mask.contains(&true) {
-            return None;
+            });
+            (self.seen, self.piece) = (seen, piece);
         }
-        let mut out = Out {
-            recovered: recovering,
-            ..Out::default()
-        };
+        if !mask.contains(&true) {
+            return false;
+        }
+        out.recovered = recovering;
         let alone =
             self.pace.leave == Leave::First && mask.iter().zip(&self.fresh).any(|(m, f)| *m && *f);
         self.recovering = false;
@@ -343,7 +369,7 @@ impl Sender {
                 out.tiles.push(i);
             }
         }
-        Some(out)
+        true
     }
 }
 

@@ -134,6 +134,62 @@ impl Ghost {
         }
     }
 
+    /// As [`sent`](Self::sent), for part of one row: the dots from `x` on in row `y`,
+    /// as the panel had them (`old`) and as it has them now (`new`). A row in which
+    /// nothing changed costs one comparison in the modes that drive only what changes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn row(
+        &mut self,
+        x: usize,
+        y: usize,
+        old: &[u8],
+        new: &[u8],
+        mode: Mode,
+        now_ms: u64,
+        turn_ms: u64,
+    ) {
+        if y >= self.h {
+            return;
+        }
+        let n = old.len().min(new.len()).min(self.w.saturating_sub(x));
+        let all = matches!(mode, Mode::Grey | Mode::Flash | Mode::TopUp);
+        if !all && old[..n] == new[..n] {
+            return;
+        }
+        let at = y * self.w + x;
+        if all {
+            // A grey update and a top-up change only what is off already.
+            if mode != Mode::Flash && self.off[at..at + n].iter().all(|o| *o == 0) {
+                return;
+            }
+            for k in 0..n {
+                self.dot(at + k, old[k], new[k], mode, now_ms, turn_ms);
+            }
+            return;
+        }
+        // The modes of few levels: only the dots that change, as `dot` counts them.
+        let Weights {
+            turn, rushed, most, ..
+        } = self.weights;
+        let now = stamp(now_ms);
+        let (off, last) = (&mut self.off[at..at + n], &mut self.at[at..at + n]);
+        for k in 0..n {
+            if old[k] == new[k] {
+                continue;
+            }
+            let hurried = last[k] != 0 && (now.wrapping_sub(last[k]) as u64) * 4 < turn_ms;
+            let left = if hurried { turn + rushed } else { turn };
+            last[k] = now;
+            let was = off[k] as i16;
+            off[k] = (if new[k] > old[k] {
+                was - left
+            } else {
+                was + left
+            })
+            .clamp(-most, most) as i8;
+        }
+    }
+
     fn dot(&mut self, i: usize, old: u8, new: u8, mode: Mode, now_ms: u64, turn_ms: u64) {
         let Weights {
             turn,

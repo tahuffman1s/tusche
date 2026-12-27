@@ -91,6 +91,22 @@ pub struct Canvas {
     damaged: Vec<bool>,
     /// Around what changed outside the tiles.
     stray: Option<Rect>,
+    /// A line of the pattern, kept between spans.
+    line: Vec<u8>,
+}
+
+/// Whether every dot of `p` is `v`, eight at a time.
+fn all_are(p: &[u8], v: u8) -> bool {
+    let word = u64::from_ne_bytes([v; 8]);
+    let mut at = 0;
+    while at + 8 <= p.len() {
+        let eight: [u8; 8] = p[at..at + 8].try_into().unwrap_or([!v; 8]);
+        if u64::from_ne_bytes(eight) != word {
+            return false;
+        }
+        at += 8;
+    }
+    p[at..].iter().all(|b| *b == v)
 }
 
 impl Canvas {
@@ -118,6 +134,7 @@ impl Canvas {
             grid: Grid::new(0, 0),
             damaged: Vec::new(),
             stray: None,
+            line: Vec::new(),
         }
     }
 
@@ -300,44 +317,84 @@ impl Canvas {
             return;
         }
         let o = y as usize * self.w;
-        for (a, b) in self.pieces(y, x0, x1) {
-            let row = &mut self.pixels[o + a as usize..o + b as usize];
-            let changed = match ink {
-                Ink::Black | Ink::White | Ink::Grey(_) => {
-                    let v = match ink {
-                        Ink::Black => 0,
-                        Ink::White => 255,
-                        Ink::Grey(g) | Ink::Dots(g) => g,
-                    };
-                    let changed = row.iter().any(|p| *p != v);
-                    if changed {
-                        row.fill(v);
+        let n = (x1 - x0) as usize;
+        // What the dots are to be: one value, or a line of the pattern, made for one
+        // turn of the pattern and laid end to end.
+        let mut line = core::mem::take(&mut self.line);
+        let solid = match ink {
+            Ink::Black => Some(0),
+            Ink::White => Some(255),
+            Ink::Grey(g) => Some(g),
+            Ink::Dots(g) => {
+                let pattern = self.pattern.get_or_insert_with(Pattern::bayer4);
+                let (pw, ph) = (pattern.width(), pattern.height());
+                let py = y as usize + ph - self.anchor.1;
+                let steps = pattern.row(py);
+                let k0 = (x0 as usize + pw - self.anchor.0) % pw;
+                line.clear();
+                line.extend((0..pw.min(n)).map(|j| {
+                    let k = (k0 + j) % pw;
+                    match self.levels {
+                        2 => (g as u16 >= steps[k]) as u8 * 255,
+                        levels => pattern.level(g, k, py, levels),
                     }
-                    changed
+                }));
+                while line.len() < n {
+                    let more = line.len().min(n - line.len());
+                    line.extend_from_within(..more);
                 }
-                Ink::Dots(g) => {
-                    let pattern = self.pattern.get_or_insert_with(Pattern::bayer4);
-                    let (pw, ph) = (pattern.width(), pattern.height());
-                    let py = y as usize + ph - self.anchor.1;
-                    let steps = pattern.row(py);
-                    let mut k = (a as usize + pw - self.anchor.0) % pw;
-                    let mut changed = false;
-                    for p in row {
-                        let v = match self.levels {
-                            2 => (g as u16 >= steps[k]) as u8 * 255,
-                            n => pattern.level(g, k, py, n),
-                        };
-                        changed |= *p != v;
-                        *p = v;
-                        k = if k + 1 == pw { 0 } else { k + 1 };
-                    }
-                    changed
-                }
-            };
-            if changed {
-                self.note(y, a, b);
+                None
+            }
+        };
+        let same = |pixels: &[u8], a: i32, b: i32| {
+            let p = &pixels[o + a as usize..o + b as usize];
+            match solid {
+                Some(v) => all_are(p, v),
+                None => p == &line[(a - x0) as usize..(b - x0) as usize],
+            }
+        };
+        let ar = self.area;
+        let tiled = !ar.is_empty() && y >= ar.y && y < ar.bottom();
+        // Outside the tiles: what changes is noted as one rectangle.
+        let outside = if tiled {
+            [(x0, x1.min(ar.x)), (x0.max(ar.right()), x1)]
+        } else {
+            [(x0, x1), (x1, x1)]
+        };
+        let mut changed = false;
+        for (a, b) in outside {
+            if a < b && !same(&self.pixels, a, b) {
+                let r = Rect::new(a, y, (b - a) as u32, 1);
+                self.stray = Some(self.stray.map_or(r, |s| s.union(&r)));
+                changed = true;
             }
         }
+        // In the tiles: a tile is noted when a dot of it changes. One that is noted
+        // already is not looked at again.
+        let (in0, in1) = (x0.max(ar.x), x1.min(ar.right()));
+        if tiled && in0 < in1 {
+            let t = self.tile;
+            let row = ((y - ar.y) / t) as usize * self.grid.cols;
+            for col in (in0 - ar.x) / t..=(in1 - 1 - ar.x) / t {
+                let i = row + col as usize;
+                if !self.damaged[i] {
+                    let (a, b) = (in0.max(ar.x + col * t), in1.min(ar.x + (col + 1) * t));
+                    if same(&self.pixels, a, b) {
+                        continue;
+                    }
+                    self.damaged[i] = true;
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            let row = &mut self.pixels[o + x0 as usize..o + x1 as usize];
+            match solid {
+                Some(v) => row.fill(v),
+                None => row.copy_from_slice(&line[..n]),
+            }
+        }
+        self.line = line;
     }
 
     /// The whole canvas (what the clip leaves of it).

@@ -76,7 +76,7 @@
 use crate::prelude::*;
 
 use crate::canvas::Canvas;
-use crate::pace::{Pace, Sender};
+use crate::pace::{Out, Pace, Sender};
 use crate::panel::{Frame, Mode, Panel, Rect, Update};
 use crate::tiles::{self, Cells, Grid, Join};
 
@@ -284,6 +284,31 @@ pub struct Stats {
     pub topped: u64,
 }
 
+/// Room a flush works in, kept between flushes: once it has grown to the picture a
+/// flush asks for no memory.
+#[derive(Default)]
+struct Bufs {
+    step: Out,
+    updates: Vec<Update>,
+    sent: Vec<usize>,
+    later: Vec<usize>,
+    new: Vec<usize>,
+    cells: Vec<Cells>,
+    tiles: Vec<usize>,
+    seen: Vec<u32>,
+    scratch: tiles::Scratch,
+}
+
+/// What a tile's dots are counted against for the shadows foreseen.
+enum Given<'a> {
+    /// The screen.
+    Screen(&'a [u8]),
+    /// The screen as the panel is given it, dot by dot.
+    Out,
+    /// What the panel has: nothing changes.
+    Same,
+}
+
 pub struct Presenter {
     sender: Sender,
     area: Rect,
@@ -299,8 +324,6 @@ pub struct Presenter {
     sent_ms: Vec<u64>,
     /// The shadows foreseen ([`Rest::foresee`]), made when first needed.
     ghost: Option<crate::ghost::Ghost>,
-    /// A tile as the panel had it, for the ghost's count.
-    was: Vec<u8>,
     /// A tile was marked since the last flush; when one last was (ms).
     moved: bool,
     changed_ms: u64,
@@ -312,10 +335,18 @@ pub struct Presenter {
     /// the panel refused.
     short: Vec<bool>,
     top_after: u64,
-    /// Dot by dot: when each dot of the area will have turned (ms), and the whole screen
-    /// as the panel is given it (the picture's area as in `shown`).
-    busy: Vec<u64>,
+    /// Dot by dot: when each dot of the area will have turned (ms, its low sixteen
+    /// bits), when the last dot of each tile will have (a tile past that has no dot on
+    /// its way, whatever its dots say), the longest a dot was ever given, and the whole
+    /// screen as the panel is given it (the picture's area as in `shown`). A dot of a
+    /// tile that has had dots on their way for 65 seconds without a pause, and was not
+    /// turned itself in exactly that time, may be taken for one on its way, once.
+    busy: Vec<u16>,
+    tile_busy: Vec<u64>,
+    span: u16,
     out: Vec<u8>,
+    bufs: Bufs,
+    damage: Vec<usize>,
     /// What is given to the panel is cut to this (of the screen), if set.
     clip: Option<Rect>,
     stats: Stats,
@@ -346,7 +377,6 @@ impl Presenter {
             wear: vec![0; grid.len()],
             sent_ms: vec![0; grid.len()],
             ghost: None,
-            was: Vec::new(),
             moved: false,
             changed_ms: 0,
             direct: false,
@@ -354,7 +384,11 @@ impl Presenter {
             short: vec![false; grid.len()],
             top_after: 0,
             busy: Vec::new(),
+            tile_busy: Vec::new(),
+            span: 0,
             out: Vec::new(),
+            bufs: Bufs::default(),
+            damage: Vec::new(),
             clip: None,
             stats: Stats::default(),
         }
@@ -534,22 +568,9 @@ impl Presenter {
             .or(self.opts.top_up.map(|t| (t.weights, t.turn_ms)))
     }
 
-    /// Before tile `i` goes to the panel: what the panel has of it is put by.
-    fn before(&mut self, i: usize) {
-        if self.foresight().is_none() {
-            return;
-        }
-        let (t, w) = (self.tile, self.area.w as usize);
-        let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
-        self.was.clear();
-        for row in y..y + t {
-            self.was
-                .extend_from_slice(&self.shown[row * w + x..row * w + x + t]);
-        }
-    }
-
-    /// After it went, in `mode`: the ghost counts what its dots were turned.
-    fn after(&mut self, i: usize, mode: Mode, now_ms: u64) {
+    /// Tile `i` goes to the panel in `mode`, as `given` has it: the ghost counts what
+    /// its dots are turned. Before the tile is kept as the panel has it.
+    fn count(&mut self, i: usize, given: Given, stride: usize, mode: Mode, now_ms: u64) {
         let Some((weights, turn_ms)) = self.foresight() else {
             return;
         };
@@ -560,14 +581,16 @@ impl Presenter {
         let ghost = self
             .ghost
             .get_or_insert_with(|| crate::ghost::Ghost::new(w, h, weights));
-        ghost.moved(
-            Rect::new(x as i32, y as i32, t as u32, t as u32),
-            &self.was,
-            &self.shown,
-            mode,
-            now_ms,
-            turn_ms,
-        );
+        for row in y..y + t {
+            let old = &self.shown[row * w + x..row * w + x + t];
+            let o = (self.area.y as usize + row) * stride + self.area.x as usize + x;
+            let new = match given {
+                Given::Screen(pixels) => &pixels[o..o + t],
+                Given::Out => &self.out[o..o + t],
+                Given::Same => old,
+            };
+            ghost.row(x, row, old, new, mode, now_ms, turn_ms);
+        }
     }
 
     fn keep(&mut self, i: usize, pixels: &[u8], stride: usize) {
@@ -595,6 +618,8 @@ impl Presenter {
         let (t, w) = (self.tile, self.area.w as usize);
         let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
         let (mut free, mut busy) = (0, 0);
+        // A tile past its last dot has none on its way; otherwise each dot says.
+        let (idle, now16, span) = (self.tile_busy[i] <= now_ms, now_ms as u16, self.span);
         for row in y..y + t {
             let o = (self.area.y as usize + row) * stride + self.area.x as usize + x;
             let at = row * w + x;
@@ -603,7 +628,7 @@ impl Presenter {
             }
             for k in 0..t {
                 if pixels[o + k] != self.shown[at + k] {
-                    if self.busy[at + k] <= now_ms {
+                    if idle || self.busy[at + k].wrapping_sub(now16).wrapping_sub(1) >= span {
                         self.out[o + k] = pixels[o + k];
                         free += 1;
                     } else {
@@ -629,20 +654,41 @@ impl Presenter {
         (free + busy, 0)
     }
 
-    /// Dot by dot: the panel took tile `i` as `out` has it (its dots are on their way
-    /// until `until`), or did not (`out` is put back).
-    fn land(&mut self, i: usize, stride: usize, until: Option<u64>) {
+    /// Dot by dot: tile `i` is about to have dots on their way for `ms` from `now_ms`.
+    /// If it had none, what its dots say is old and is forgotten first.
+    fn engage(&mut self, i: usize, now_ms: u64, ms: u64) {
+        let ms = ms.min(60_000);
         let (t, w) = (self.tile, self.area.w as usize);
         let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
+        if self.tile_busy[i] <= now_ms {
+            for row in y..y + t {
+                self.busy[row * w + x..row * w + x + t].fill(now_ms as u16);
+            }
+        }
+        self.tile_busy[i] = self.tile_busy[i].max(now_ms + ms);
+        self.span = self.span.max(ms as u16);
+    }
+
+    /// Dot by dot: the panel took tile `i` as `out` has it (its dots are on their way
+    /// for so long from now: the two times), or did not (`out` is put back).
+    fn land(&mut self, i: usize, stride: usize, until: Option<(u64, u64)>) {
+        let (t, w) = (self.tile, self.area.w as usize);
+        let (x, y) = (i % self.grid.cols * t, i / self.grid.cols * t);
+        if let Some((now_ms, ms)) = until {
+            self.engage(i, now_ms, ms);
+        }
         for row in y..y + t {
             let o = (self.area.y as usize + row) * stride + self.area.x as usize + x;
             let at = row * w + x;
+            if self.out[o..o + t] == self.shown[at..at + t] {
+                continue;
+            }
             for k in 0..t {
                 if self.out[o + k] != self.shown[at + k] {
                     match until {
-                        Some(until) => {
+                        Some((now_ms, ms)) => {
                             self.shown[at + k] = self.out[o + k];
-                            self.busy[at + k] = until;
+                            self.busy[at + k] = (now_ms + ms) as u16;
                         }
                         None => self.out[o + k] = self.shown[at + k],
                     }
@@ -662,15 +708,24 @@ impl Presenter {
         stride: usize,
         draw: impl FnMut(usize, Rect, Pass, &mut [u8]),
     ) -> Flush {
-        let flush = self.send(now_ms, panel, pixels, stride, draw);
+        let mut b = core::mem::take(&mut self.bufs);
+        let flush = self.send(now_ms, panel, pixels, stride, draw, &mut b);
         if flush != Flush::Full {
-            self.top_up(now_ms, panel, pixels, stride);
+            self.top_up(now_ms, panel, pixels, stride, &mut b);
         }
+        self.bufs = b;
         flush
     }
 
     /// What stands and was left short is driven a little further, where the panel can.
-    fn top_up<P: Panel>(&mut self, now_ms: u64, panel: &mut P, pixels: &[u8], stride: usize) {
+    fn top_up<P: Panel>(
+        &mut self,
+        now_ms: u64,
+        panel: &mut P,
+        pixels: &[u8],
+        stride: usize,
+        b: &mut Bufs,
+    ) {
         let Some(top) = self.opts.top_up else { return };
         if now_ms < self.top_after
             || !self.short.contains(&true)
@@ -687,7 +742,14 @@ impl Presenter {
         // Dot by dot the panel is given the picture as it has it; otherwise the screen,
         // of which a tile that waits to go is not as the panel has it.
         let paced = self.out.len() == pixels.len();
-        let mut tiles = Vec::new();
+        let Bufs {
+            tiles,
+            cells,
+            updates,
+            scratch,
+            ..
+        } = b;
+        tiles.clear();
         for i in 0..self.grid.len() {
             if !self.short[i]
                 || self.sender.marked(i)
@@ -705,20 +767,25 @@ impl Presenter {
         if tiles.is_empty() {
             return;
         }
-        let cells = tiles::rects(&tiles, self.grid, top.max_rects.max(1), Join::Runs);
-        let updates: Vec<Update> = cells
-            .iter()
-            .map(|c| Update {
-                rect: self.clipped(self.cells_rect(c)),
-                mode: Mode::TopUp,
-            })
-            .collect();
+        tiles::rects_into(
+            tiles,
+            self.grid,
+            top.max_rects.max(1),
+            Join::Runs,
+            scratch,
+            cells,
+        );
+        updates.clear();
+        updates.extend(cells.iter().map(|c| Update {
+            rect: self.clipped(self.cells_rect(c)),
+            mode: Mode::TopUp,
+        }));
         let frame = Frame {
             pixels: if paced { &self.out } else { pixels },
             width: stride,
             height: pixels.len() / stride.max(1),
         };
-        if panel.present(&frame, &updates).is_err() {
+        if panel.present(&frame, updates).is_err() {
             self.stats.refused += 1;
             self.top_after = now_ms + self.sender.pace().backoff_ms;
             tiles.iter().for_each(|&i| self.short[i] = true);
@@ -728,20 +795,25 @@ impl Presenter {
         let (t, w) = (self.tile, self.area.w as usize);
         // The rectangles may take in tiles between those foreseen: what is as the panel
         // has it and has arrived is topped up there too.
-        for c in &cells {
+        for c in cells.iter() {
             for row in c.row..c.row + c.rows {
                 for col in c.col..c.col + c.cols {
                     let i = row * self.grid.cols + col;
                     if self.sender.marked(i) || (!paced && self.differs(i, pixels, stride) != 0) {
                         continue;
                     }
-                    self.before(i);
-                    self.after(i, Mode::TopUp, now_ms);
+                    self.count(i, Given::Same, stride, Mode::TopUp, now_ms);
                     if paced {
                         // Its dots are driven meanwhile: none is asked to turn.
+                        self.engage(i, now_ms, top.takes_ms);
+                        let (now16, span) = (now_ms as u16, self.span);
+                        let takes = top.takes_ms as u16;
                         for y in row * t..(row + 1) * t {
-                            for b in &mut self.busy[y * w + col * t..y * w + (col + 1) * t] {
-                                *b = (*b).max(now_ms + top.takes_ms);
+                            for d in &mut self.busy[y * w + col * t..y * w + (col + 1) * t] {
+                                let left = d.wrapping_sub(now16);
+                                if left.wrapping_sub(1) >= span || left < takes {
+                                    *d = now16.wrapping_add(takes);
+                                }
                             }
                         }
                     }
@@ -760,13 +832,14 @@ impl Presenter {
         pixels: &mut [u8],
         stride: usize,
         mut draw: impl FnMut(usize, Rect, Pass, &mut [u8]),
+        b: &mut Bufs,
     ) -> Flush {
         if core::mem::take(&mut self.moved) {
             self.changed_ms = now_ms;
         }
-        let Some(out) = self.sender.step(now_ms) else {
-            return self.rest(now_ms, panel, pixels, stride, draw);
-        };
+        if !self.sender.step_into(now_ms, &mut b.step) {
+            return self.rest(now_ms, panel, pixels, stride, draw, b);
+        }
         // Dot by dot or by its speed: how long a dot takes, and the share of dots on
         // their way a tile may go with (by its speed only).
         // Direct while the panel has it, quick when it has not: asked every time.
@@ -784,38 +857,48 @@ impl Presenter {
             .by_speed
             .map(|b| b.dot_ms)
             .or(self.opts.per_dot)
-            .map(|ms| if direct { ms / 2 } else { ms });
+            .map(|ms| (if direct { ms / 2 } else { ms }).min(60_000));
         if dot_ms.is_some() && self.out.len() != pixels.len() {
             // The screen as the panel is given it: the picture's area as the panel has it.
             self.out = pixels.to_vec();
             self.busy = vec![0; self.shown.len()];
+            self.tile_busy = vec![0; self.grid.len()];
             let (w, a) = (self.area.w as usize, self.area);
             for row in 0..a.h as usize {
                 let o = (a.y as usize + row) * stride + a.x as usize;
                 self.out[o..o + w].copy_from_slice(&self.shown[row * w..(row + 1) * w]);
             }
         }
-        let mut updates: Vec<Update> = Vec::new();
-        let mut sent: Vec<usize> = Vec::new();
+        let Bufs {
+            step,
+            updates,
+            sent,
+            later,
+            new,
+            cells,
+            scratch,
+            ..
+        } = &mut *b;
+        updates.clear();
+        sent.clear();
         // Dot by dot: tiles with dots that could not go yet.
-        let mut later: Vec<usize> = Vec::new();
+        later.clear();
         let mut dots = 0;
         let mut most = None;
         // Those that leave the greys first: the quick mode would count their dots as shown
         // without driving them. The direct mode drives them, and quicker than the mode for
         // leaving: all go in it, as one picture.
-        let (mut leave, mut tiles) = (out.leave, out.tiles);
         if direct {
-            tiles.append(&mut leave);
-            tiles.sort_unstable();
+            step.tiles.append(&mut step.leave);
+            step.tiles.sort_unstable();
         }
         let leaving = if self.opts.quick == Mode::Quick {
             Mode::Mono
         } else {
             self.opts.quick
         };
-        for (part, mode) in [(&leave, leaving), (&tiles, quick)] {
-            let mut new = Vec::with_capacity(part.len());
+        for (part, mode) in [(&step.leave, leaving), (&step.tiles, quick)] {
+            new.clear();
             for &i in part {
                 draw(i, self.tile_rect(i), Pass::Quick, pixels);
                 let turned = match dot_ms {
@@ -839,18 +922,18 @@ impl Presenter {
                 continue;
             }
             let most = *most.get_or_insert_with(|| {
-                if out.recovered && self.opts.whole_after_full {
+                if step.recovered && self.opts.whole_after_full {
                     1
                 } else {
                     self.sender.most_rects(now_ms)
                 }
             });
-            let cells = tiles::rects(&new, self.grid, most, self.opts.join);
+            tiles::rects_into(new, self.grid, most, self.opts.join, scratch, cells);
             updates.extend(cells.iter().map(|c| Update {
                 rect: self.clipped(self.cells_rect(c)),
                 mode,
             }));
-            sent.append(&mut new);
+            sent.append(new);
         }
         // What must wait is due again at the next look.
         later.iter().for_each(|&i| self.sender.mark(i));
@@ -865,7 +948,7 @@ impl Presenter {
                     width: stride,
                     height,
                 },
-                &updates,
+                updates,
             ),
             None => panel.present(
                 &Frame {
@@ -873,7 +956,7 @@ impl Presenter {
                     width: stride,
                     height,
                 },
-                &updates,
+                updates,
             ),
         };
         if given.is_err() {
@@ -881,33 +964,38 @@ impl Presenter {
             if dot_ms.is_some() {
                 sent.iter().for_each(|&i| self.land(i, stride, None));
             }
-            self.sender.not_sent(&sent, now_ms);
+            self.sender.not_sent(sent, now_ms);
             return Flush::Full;
         }
         self.sender.flying(updates.len(), now_ms);
-        for &i in &sent {
-            self.before(i);
+        for &i in sent.iter() {
             match dot_ms {
-                Some(ms) => self.land(i, stride, Some(now_ms + ms)),
-                None => self.keep(i, pixels, stride),
+                Some(ms) => {
+                    self.count(i, Given::Out, stride, quick, now_ms);
+                    self.land(i, stride, Some((now_ms, ms)));
+                }
+                None => {
+                    self.count(i, Given::Screen(pixels), stride, quick, now_ms);
+                    self.keep(i, pixels, stride);
+                }
             }
-            self.after(i, quick, now_ms);
             self.sent_ms[i] = now_ms;
             self.rough[i] = true;
             self.short[i] = true;
             self.wear[i] = self.wear[i].saturating_add(1);
         }
+        let (tiles, rects) = (sent.len(), updates.len());
         // A tile that stands is cleaned while the others move.
         if self.opts.rest.is_some_and(|r| r.each_tile) {
-            self.rest(now_ms, panel, pixels, stride, &mut draw);
+            self.rest(now_ms, panel, pixels, stride, &mut draw, b);
         }
         self.stats.presents += 1;
-        self.stats.updates += updates.len() as u64;
-        self.stats.tiles += sent.len() as u64;
+        self.stats.updates += rects as u64;
+        self.stats.tiles += tiles as u64;
         self.stats.dots += dots as u64;
         Flush::Sent {
-            tiles: sent.len(),
-            updates: updates.len(),
+            tiles,
+            updates: rects,
         }
     }
 
@@ -919,6 +1007,7 @@ impl Presenter {
         pixels: &mut [u8],
         stride: usize,
         mut draw: impl FnMut(usize, Rect, Pass, &mut [u8]),
+        b: &mut Bufs,
     ) -> Flush {
         let Some(rest) = self.opts.rest else {
             return Flush::Idle;
@@ -934,50 +1023,54 @@ impl Presenter {
         {
             return Flush::Idle;
         }
-        let mut tiles: Vec<usize> = (0..self.grid.len())
-            .filter(|&i| {
-                self.rough[i]
-                    && (!rest.each_tile
-                        || (!self.sender.marked(i)
-                            && now_ms.saturating_sub(self.sent_ms[i]) >= rest.still_ms))
-            })
-            .collect();
+        let Bufs {
+            tiles,
+            seen,
+            cells,
+            updates,
+            scratch,
+            ..
+        } = b;
+        tiles.clear();
+        tiles.extend((0..self.grid.len()).filter(|&i| {
+            self.rough[i]
+                && (!rest.each_tile
+                    || (!self.sender.marked(i)
+                        && now_ms.saturating_sub(self.sent_ms[i]) >= rest.still_ms))
+        }));
         let mut flash =
             rest.flash_wear > 0 && tiles.iter().any(|&i| self.wear[i] >= rest.flash_wear);
         if let Some(f) = rest.foresee {
             // Only where a shadow would be seen; the rest is as good as clean.
-            let seen: Vec<u32> = tiles.iter().map(|&i| self.foreseen(i)).collect();
-            for (&i, &s) in tiles.iter().zip(&seen) {
+            seen.clear();
+            seen.extend(tiles.iter().map(|&i| self.foreseen(i)));
+            for (&i, &s) in tiles.iter().zip(seen.iter()) {
                 if s < f.clean {
                     self.rough[i] = false;
                     self.stats.spared += 1;
                 }
             }
             flash = f.flash > 0 && seen.iter().any(|&s| s >= f.flash);
-            let keep: Vec<usize> = tiles
-                .iter()
-                .zip(&seen)
-                .filter(|(_, &s)| s >= f.clean)
-                .map(|(&i, _)| i)
-                .collect();
-            tiles = keep;
+            let mut k = 0;
+            tiles.retain(|_| {
+                k += 1;
+                seen[k - 1] >= f.clean
+            });
         }
         if tiles.is_empty() {
             return Flush::Idle;
         }
-        for &i in &tiles {
+        for &i in tiles.iter() {
             draw(i, self.tile_rect(i), Pass::Clean, pixels);
         }
         // Nothing moves: the rectangles may take in tiles that are clean already.
-        let cells = tiles::rects(&tiles, self.grid, rest.max_rects, Join::Runs);
+        tiles::rects_into(tiles, self.grid, rest.max_rects, Join::Runs, scratch, cells);
         let mode = if flash { Mode::Flash } else { Mode::Grey };
-        let updates: Vec<Update> = cells
-            .iter()
-            .map(|c| Update {
-                rect: self.cells_rect(c),
-                mode,
-            })
-            .collect();
+        updates.clear();
+        updates.extend(cells.iter().map(|c| Update {
+            rect: self.cells_rect(c),
+            mode,
+        }));
         let height = pixels.len() / stride.max(1);
         if panel
             .present(
@@ -986,7 +1079,7 @@ impl Presenter {
                     width: stride,
                     height,
                 },
-                &updates,
+                updates,
             )
             .is_err()
         {
@@ -996,11 +1089,10 @@ impl Presenter {
             return Flush::Full;
         }
         self.sender.flying_for(updates.len(), now_ms, rest.grey_ms);
-        self.sender.freshen(&tiles);
-        for &i in &tiles {
-            self.before(i);
+        self.sender.freshen(tiles);
+        for &i in tiles.iter() {
+            self.count(i, Given::Screen(pixels), stride, mode, now_ms);
             self.keep(i, pixels, stride);
-            self.after(i, mode, now_ms);
             self.rough[i] = false;
             if flash {
                 self.wear[i] = 0;
@@ -1031,10 +1123,11 @@ impl Presenter {
             self.grid,
             "the canvas's tiles are not the presenter's"
         );
-        let mut tiles = Vec::new();
+        let mut tiles = core::mem::take(&mut self.damage);
         let stray = canvas.take_damage(&mut tiles);
         tiles.iter().for_each(|&i| self.mark(i));
         self.looked(tiles.len());
+        self.damage = tiles;
         let stride = canvas.width();
         (
             self.flush(now_ms, panel, canvas.pixels_mut(), stride, |_, _, _, _| {}),
